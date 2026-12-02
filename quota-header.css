@@ -74,7 +74,10 @@
   list-style: none;
 }
 
-.codex-usage-account-menu > button {
+.codex-usage-menu-items {
+  display: grid;
+  padding: 4px;
+  border-radius: 6px;
   position: absolute;
   z-index: 1;
   right: 0;
@@ -83,6 +86,8 @@
   border: 1px solid var(--border-base, GrayText);
   background: var(--surface-raised-base, Canvas);
 }
+
+.codex-usage-menu-items button { justify-content: flex-start; }
 
 .codex-usage-window {
   display: grid;
@@ -110,4 +115,11 @@
   align-items: center;
   gap: 6px;
   margin-top: 8px;
+}
+.codex-passphrase-fields, .codex-passphrase-fields label {
+  display: grid;
+  gap: 6px;
+}
+.codex-passphrase-fields [role="alert"] {
+  color: var(--text-critical-base, FireBrick);
 }

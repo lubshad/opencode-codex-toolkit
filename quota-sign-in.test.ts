@@ -51,10 +51,12 @@ createInterface({ input: process.stdin }).on("line", line => {
     const id = "test"
     const account = { id, label: "Test", type: "credential", method: "oauth" }
     const accounts = [account]
+    let active = account
     const value = { type: "oauth", methodID: "chatgpt-token-sharing", access: "test-openai-access", refresh: "test-openai-refresh", expires: 0 }
     const credentials = new Map([[id, value]])
     let handlers!: {
       accounts(input: object): Promise<QuotaAccount[]>
+      switchAccount(input: { id: string }): Promise<object>
       connect(input: { id: string; method?: SignInMethod }): Promise<SignInPrompt>
       confirm(input: { id: string; identity: string }): Promise<object>
       exportAccount(input: { id: string; passphrase: string }): Promise<{ bundle: string }>
@@ -63,8 +65,9 @@ createInterface({ input: process.stdin }).on("line", line => {
     await setupQuotaStatus({
       integration: {
         get: async () => ({ data: { connections: accounts } }),
-        connection: { active: async () => account, resolve: async (saved: typeof account) => credentials.get(saved.id) },
+        connection: { active: async () => active, resolve: async (saved: typeof account) => credentials.get(saved.id) },
       },
+      credential: { activate: async ({ credentialID }: { credentialID: string }) => { active = accounts.find(a => a.id === credentialID)! } },
       storage: { get: async (key: string) => storage.get(key), set: async (key: string, value: string) => { storage.set(key, value) } },
       rpc: { register: async (_contract: unknown, registered: typeof handlers) => { handlers = registered } },
     } as unknown as Parameters<typeof setupQuotaStatus>[0])
@@ -89,13 +92,19 @@ createInterface({ input: process.stdin }).on("line", line => {
     await handlers.confirm({ id, identity: completed.identity })
     assert.equal((await handlers.accounts({}))[0].state, "linked")
 
-    const passphrase = "a long test passphrase"
+    await assert.rejects(handlers.exportAccount({ id, passphrase: "12345" }))
+    const passphrase = "123456"
     const { bundle } = await handlers.exportAccount({ id, passphrase })
     assert.ok(!bundle.includes("test-openai-access") && !bundle.includes("test-codex-access"))
     assert.deepEqual(await handlers.restoreProfile({ id, passphrase, bundle }), { restored: false })
 
     const destination = "destination"
     accounts.push({ ...account, id: destination })
+    await handlers.switchAccount({ id: destination })
+    await assert.rejects(handlers.switchAccount({ id: "unknown" }))
+    const switched = await handlers.accounts({})
+    assert.equal(switched.find(row => row.active)?.id, destination)
+    assert.equal(switched.find(row => row.active)?.state, "connect")
     const restore = { id: destination, passphrase, bundle }
     credentials.set(destination, { ...value, refresh: "different-account" })
     assert.deepEqual(await handlers.restoreProfile(restore), { restored: false })
