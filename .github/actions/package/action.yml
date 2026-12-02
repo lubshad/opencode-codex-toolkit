@@ -1,0 +1,29 @@
+name: Build and verify npm tarball
+description: Check the release version and build the package from the lockfile
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v6
+      with:
+        node-version: '24'
+        registry-url: https://registry.npmjs.org
+        package-manager-cache: false
+    - uses: oven-sh/setup-bun@v2
+      with:
+        bun-version: '1.4.5'
+    - shell: bash
+      run: |
+        node --input-type=module <<'JS'
+        import pkg from './package.json' with {type: 'json'};
+        const response = await fetch(`https://registry.npmjs.org/${pkg.name}`);
+        if (!response.ok) throw Error(`npm registry returned ${response.status}`);
+        if (Object.hasOwn((await response.json()).versions, pkg.version)) {
+          throw Error(`${pkg.name}@${pkg.version} already exists. Bump the package version on develop.`);
+        }
+        JS
+        npm ci
+        npm pack
+        tar -tzf ./*.tgz > "$RUNNER_TEMP/package-files"
+        for entry in $(node -p "Object.values(require('./package.json').exports).join(' ')"); do
+          grep -Fx "package/${entry#./}" "$RUNNER_TEMP/package-files"
+        done
