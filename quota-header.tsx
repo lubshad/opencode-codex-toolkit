@@ -1,6 +1,7 @@
 import { Plugin, Slot, Style } from "@opencode/plugin/gui"
 import { createEffect, createSignal, For, getOwner, onCleanup, onMount, runWithOwner, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
+import { scheduleQuotaRefresh } from "./quota-refresh"
 import { quotaRpc, type QuotaAccount, type ResetWindow } from "./quota-rpc"
 import styles from "./quota-header.css?inline"
 
@@ -81,6 +82,7 @@ export default Plugin.define({
         createEffect(() => {
           if (!input.active) return
           const client = input.session.server.client
+          const [authorizing, setAuthorizing] = createSignal(false)
           let loading = false
           let revision = 0
           const scope = { refresh, owner: getOwner()! }
@@ -88,10 +90,9 @@ export default Plugin.define({
           setAccounts([])
           setStatus("Loading Codex limits…")
           void refresh()
-          const timer = setInterval(refresh, 30_000)
+          scheduleQuotaRefresh(authorizing, refresh)
           onCleanup(() => {
             current = undefined
-            clearInterval(timer)
             if (popover?.matches(":popover-open")) popover.hidePopover()
           })
 
@@ -103,6 +104,7 @@ export default Plugin.define({
               const result = await client.rpc(quotaRpc).accounts({}) as QuotaAccount[]
               if (current !== scope || request !== revision) return
               setAccounts(reconcile(result))
+              setAuthorizing(result.some(account => account.state === "authorizing"))
               setStatus(result.length ? "" : "No saved ChatGPT accounts")
             } catch {
               if (current !== scope || request !== revision) return
