@@ -1,5 +1,6 @@
 import { Rpc } from "@opencode/plugin/rpc"
 import { transferLimit } from "./account-transfer"
+import { passphraseSchema as passphrase } from "./transfer-passphrase"
 
 export type ResetWindow = {
   minutes: number
@@ -20,7 +21,6 @@ export type SignInPrompt =
   | { method: "browser"; url: string }
   | { method: "device"; url: string; code: string }
 
-const passphrase = { type: "string", minLength: 12, maxLength: 256 } as const
 const bundle = { type: "string", maxLength: transferLimit } as const
 
 export const quotaRpc = Rpc.define({
@@ -54,6 +54,10 @@ export const quotaRpc = Rpc.define({
           },
         },
       },
+    },
+    switchAccount: {
+      input: { type: "object", required: ["id"], additionalProperties: false, properties: { id: { type: "string" } } },
+      output: { type: "object", additionalProperties: false },
     },
     redeem: {
       input: { type: "object", required: ["id", "identity", "idempotencyKey"], additionalProperties: false,

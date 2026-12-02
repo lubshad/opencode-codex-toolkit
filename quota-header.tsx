@@ -3,6 +3,7 @@ import { createEffect, createSignal, For, getOwner, onCleanup, onMount, runWithO
 import { createStore, reconcile } from "solid-js/store"
 import { accountTransferIpc, setupAccountTransferDesktop } from "./account-transfer-desktop"
 import { scheduleQuotaRefresh } from "./quota-refresh"
+import { passphraseHint, validPassphrase } from "./transfer-passphrase"
 import { quotaRpc, type QuotaAccount, type ResetWindow, type SignInMethod, type SignInPrompt } from "./quota-rpc"
 import styles from "./quota-header.css?inline"
 
@@ -68,12 +69,15 @@ export default Plugin.define({
       render(input) {
         let trigger!: HTMLSpanElement
         let popover!: HTMLElement
+        const accountMenuGroup = `codex-account-${crypto.randomUUID()}`
+        let popoverRevision = 0
         const [accounts, setAccounts] = createStore<QuotaAccount[]>([])
         const [status, setStatus] = createSignal("Loading Codex limits…")
         const [pending, setPending] = createSignal<Record<string, "sign-in" | "credit" | undefined>>({})
         const [feedback, setFeedback] = createSignal<Record<string, string | undefined>>({})
         const [prompts, setPrompts] = createSignal<Record<string, SignInPrompt | undefined>>({})
         const [transferBusy, setTransferBusy] = createSignal(false)
+        const [switching, setSwitching] = createSignal<string>()
         const [transferStatus, setTransferStatus] = createSignal("")
         const retryKeys = new Map<string, string>()
         const weeklyRemaining = () => weeklyWindow(accounts.find(account => account.active))?.remaining
@@ -129,14 +133,44 @@ export default Plugin.define({
         })
 
         function onPopoverToggle(event: ToggleEvent) {
-          if (event.newState !== "open") return
+          if (event.target !== popover) return
+          if (event.newState === "closed") {
+            popoverRevision++
+            for (const menu of popover.querySelectorAll<HTMLDetailsElement>("details[open]")) menu.open = false
+            setFeedback({})
+            setTransferStatus("")
+            return
+          }
           const bounds = trigger.getBoundingClientRect()
           popover.style.setProperty("--codex-usage-top", `${bounds.bottom + 6}px`)
           popover.style.setProperty("--codex-usage-right", `${Math.max(8, innerWidth - bounds.right)}px`)
           void current?.refresh()
         }
 
+        function closeAccountMenu(event: MouseEvent) {
+          if (event.currentTarget instanceof HTMLElement) event.currentTarget.closest("details")?.removeAttribute("open")
+        }
+
+        async function switchAccount(account: QuotaAccount) {
+          const scope = current
+          if (!scope || switching() || account.active) return
+          const revision = popoverRevision
+          setSwitching(account.id)
+          setFeedback(previous => ({ ...previous, [account.id]: undefined }))
+          try {
+            await input.session.server.client.rpc(quotaRpc).switchAccount({ id: account.id })
+          } catch {
+            if (current === scope && revision === popoverRevision) {
+              setFeedback(previous => ({ ...previous, [account.id]: "Could not switch accounts. Try again." }))
+            }
+          } finally {
+            await scope.refresh(true)
+            setSwitching(undefined)
+          }
+        }
+
         async function updateSignIn(account: QuotaAccount, method?: SignInMethod) {
+          const revision = popoverRevision
           if (pending()[account.id]) return
           const scope = current
           if (!scope) return
@@ -155,6 +189,7 @@ export default Plugin.define({
               if (prompt.method === "browser") ctx.system.openExternal(prompt.url)
             }
           } catch {
+            if (revision !== popoverRevision || current !== scope) return
             setFeedback(previous => ({
               ...previous,
               [account.id]: method === "browser"
@@ -186,15 +221,19 @@ export default Plugin.define({
           }
           if (!confirmed || pending()[account.id]) return
 
+          const revision = popoverRevision
           const key = retryKeys.get(account.id) ?? crypto.randomUUID()
           retryKeys.set(account.id, key)
           setPending(previous => ({ ...previous, [account.id]: "credit" }))
           setFeedback(previous => ({ ...previous, [account.id]: undefined }))
           try {
             const result = await rpc.redeem({ id: account.id, identity: account.identity, idempotencyKey: key }) as { outcome: string }
-            setFeedback(previous => ({ ...previous, [account.id]: outcomes[result.outcome] }))
+            if (current === scope && revision === popoverRevision) {
+              setFeedback(previous => ({ ...previous, [account.id]: outcomes[result.outcome] }))
+            }
             retryKeys.delete(account.id)
           } catch {
+            if (revision !== popoverRevision || current !== scope) return
             setFeedback(previous => ({
               ...previous,
               [account.id]: "Could not confirm the reset. Check the refreshed limits before retrying.",
@@ -212,35 +251,73 @@ export default Plugin.define({
           setTransferBusy(true)
           setTransferStatus("")
           popover.hidePopover()
-          const prompt = (options: Parameters<typeof ctx.dialogs.prompt>[0]) =>
-            runWithOwner(scope.owner, () => ctx.dialogs.prompt({ ...options, secret: true }))
           try {
-            const passphrase = await prompt(account ? {
-              title: "Protect the account backup",
-              description: `Choose a passphrase of at least 12 characters. The backup for ${account.label} contains live ChatGPT and Codex sign-ins.`,
-              submit: "Continue",
-            } : {
-              title: "Unlock account backup",
-              description: "Enter the passphrase used to encrypt the backup.",
-              submit: "Choose backup file",
-            })
-            if (passphrase == null || current !== scope) return
-            if (passphrase.length < 12 || passphrase.length > 256) {
-              setTransferStatus("Use a passphrase of 12 to 256 characters.")
-              return
-            }
-            if (account) {
-              const confirmation = await prompt({ title: "Confirm backup passphrase", submit: "Choose save location" })
-              if (confirmation == null || current !== scope) return
-              if (confirmation !== passphrase) {
-                setTransferStatus("The passphrases didn’t match. Try exporting again.")
-                return
-              }
-            }
             const ipc = ctx.main(accountTransferIpc)
-            const result = account
-              ? await ipc.export({ serverID, id: account.id, passphrase })
-              : await ipc.import({ serverID, passphrase })
+            const bundle = account ? null : await ipc.chooseBackup({})
+            if ((!account && bundle === null) || current !== scope) return
+            const result = await new Promise<string>((resolve, reject) => runWithOwner(scope.owner, () => {
+              onCleanup(() => resolve("cancelled"))
+              ctx.dialogs.open(dialog => {
+                const [pass, setPass] = createSignal("")
+                const [confirmation, setConfirmation] = createSignal("")
+                const [error, setError] = createSignal<"length" | "match" | "unlock">()
+                const [busy, setBusy] = createSignal(false)
+                let dismissed = false
+                onCleanup(() => {
+                  dismissed = true
+                  setPass("")
+                  setConfirmation("")
+                  setError(undefined)
+                  if (!busy()) resolve("cancelled")
+                })
+                async function submit() {
+                  if (busy() || current !== scope) return
+                  if (!validPassphrase(pass())) return setError("length")
+                  if (account && pass() !== confirmation()) return setError("match")
+                  setError(undefined)
+                  setBusy(true)
+                  try {
+                    const outcome = account
+                      ? await ipc.export({ serverID, id: account.id, passphrase: pass() })
+                      : await ipc.import({ serverID, bundle: bundle!, passphrase: pass() })
+                    resolve(outcome)
+                    dialog.close()
+                  } catch (err) {
+                    if (!dismissed && !account && err instanceof Error && err.message.endsWith("Check the file and passphrase.")) {
+                      setError("unlock")
+                    } else {
+                      reject(err)
+                      dialog.close()
+                    }
+                  } finally {
+                    setBusy(false)
+                  }
+                }
+                return <ui.Dialog title={account ? "Protect the account backup" : "Unlock account backup"}
+                  description={account ? `The backup for ${account.label} contains live ChatGPT and Codex sign-ins.` : "Enter the passphrase used to encrypt the selected backup."}
+                  footer={<>
+                    <ui.Button disabled={busy()} onClick={dialog.close}>Cancel</ui.Button>
+                    <ui.Button variant="contrast" busy={busy()} onClick={() => void submit()}>{account ? "Choose save location" : "Import account"}</ui.Button>
+                  </>}>
+                  <div class="codex-passphrase-fields">
+                    <label>Passphrase
+                      <ui.TextInput label="Passphrase" type="password" size="large" autofocus value={pass()} disabled={busy()}
+                        invalid={error() === "length" || error() === "unlock"}
+                        onInput={v => { setPass(v); setError(undefined) }} onSubmit={() => void submit()} />
+                    </label>
+                    <small role={error() === "length" ? "alert" : undefined}>{passphraseHint}</small>
+                    <Show when={error() === "unlock"}><small role="alert">Could not unlock this backup. Check the passphrase and try again.</small></Show>
+                    <Show when={account}>
+                      <label>Confirm passphrase
+                        <ui.TextInput label="Confirm passphrase" type="password" size="large" value={confirmation()} disabled={busy()}
+                          invalid={error() === "match"} onInput={v => { setConfirmation(v); setError(undefined) }} onSubmit={() => void submit()} />
+                      </label>
+                      <Show when={error() === "match"}><small role="alert">The passphrases don’t match.</small></Show>
+                    </Show>
+                  </div>
+                </ui.Dialog>
+              })
+            }))
             if (current !== scope) return
             if (result === "exported") setTransferStatus("Encrypted account backup saved.")
             if (result === "imported") setTransferStatus("Account imported. Verify the email and workspace, then confirm the Codex profile.")
@@ -298,17 +375,24 @@ export default Plugin.define({
                         <h3>{account.label}</h3>
                         <div class="codex-usage-account-actions">
                           <Show when={account.active}><small>Active</small></Show>
-                          <Show when={account.state === "linked"}>
-                            <details class="codex-usage-account-menu">
+                          <Show when={switching() === id}><small role="status">Switching…</small></Show>
+                          <Show when={!account.active || account.state === "linked"}>
+                            <details class="codex-usage-account-menu" name={accountMenuGroup}>
                               <summary aria-label={`Actions for ${account.label}`}>⋯</summary>
-                              <ui.Button variant="ghost" size="small" disabled={transferBusy()} onClick={event => {
-                                if (event.currentTarget instanceof HTMLElement) {
-                                  event.currentTarget.closest("details")?.removeAttribute("open")
-                                }
-                                void transferAccount({ ...account })
-                              }}>
-                                Export account with Codex profile
-                              </ui.Button>
+                              <div class="codex-usage-menu-items">
+                                <Show when={!account.active}>
+                                  <ui.Button variant="ghost" size="small" disabled={!!switching()} onClick={event => {
+                                    closeAccountMenu(event)
+                                    void switchAccount(account)
+                                  }}>Switch to this account</ui.Button>
+                                </Show>
+                                <Show when={account.state === "linked"}>
+                                  <ui.Button variant="ghost" size="small" disabled={transferBusy()} onClick={event => {
+                                    closeAccountMenu(event)
+                                    void transferAccount({ ...account })
+                                  }}>Export account with Codex profile</ui.Button>
+                                </Show>
+                              </div>
                             </details>
                           </Show>
                         </div>

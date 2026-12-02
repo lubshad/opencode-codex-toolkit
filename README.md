@@ -9,7 +9,7 @@ Add the package to your **global** `~/.config/opencode/opencode.json`. One entry
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["opencode-codex-toolkit@0.2.0"]
+  "plugins": ["opencode-codex-toolkit@0.2.1"]
 }
 ```
 
@@ -28,13 +28,15 @@ Each sign-in gets a separate profile under `~/.local/share/opencode-codex-toolki
 
 ## Move a linked account
 
-1. In **Codex Usage**, open **⋯** next to a linked ChatGPT account and select **Export account with Codex profile**. Choose a passphrase of at least 12 characters and save the encrypted `.codex-account` file.
-2. On the destination, open **Codex Usage → Import account**, enter the same passphrase, and choose the backup. Import is available even if no accounts are saved.
+1. In **Codex Usage**, open **⋯** next to a linked ChatGPT account and select **Export account with Codex profile**. Choose and confirm a passphrase of 6 to 256 characters and save the encrypted `.codex-account` file.
+2. On the destination, open **Codex Usage → Import account**, choose the backup, and enter its passphrase. Import is available even if no accounts are saved.
 3. Verify the restored email and workspace, then select **Confirm account**. If Codex can't verify the restored login, sign in again using browser or device code. The destination’s existing active OpenAI account is not replaced.
 
 The file contains just that OpenCode sign-in and its Codex login, not sessions or quota history. Treat it as sensitive and keep the passphrase separate. Use it to move an account, not to keep the same copied login running on two servers; refreshing tokens on one may invalidate the other. Transfer requires HTTPS or a loopback connection, and supports ChatGPT token-sharing sign-ins with a file-backed Codex profile.
 
 ## Read the quota badge
+
+To change the active sign-in, open **⋯ → Switch to this account** on an inactive account. This selects the OpenAI account for future requests across sessions on the server. Switching does not require a linked Codex profile.
 
 The header shows the active account’s weekly quota remaining when available. Click the badge to open **Codex Usage**, where you can see the active account and other saved accounts, usage bars for reported limits, reset countdowns and exact reset times, and when each reading was observed. The desktop checks every 30 seconds while the session is active; the server caches readings for up to five minutes.
 

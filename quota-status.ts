@@ -71,6 +71,11 @@ export async function setupQuotaStatus(ctx: Plugin.Context) {
         } catch { return { ...row, state: "unavailable" } }
       }))
     },
+    switchAccount: async input => {
+      const id = await credential(input)
+      await ctx.credential.activate({ credentialID: id })
+      return {}
+    },
     redeem: async input => {
       const id = await credential(input)
       const { identity, idempotencyKey } = input as { identity: string; idempotencyKey: string }

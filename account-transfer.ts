@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes, scrypt } from "node:crypto"
 import { promisify } from "node:util"
+import { passphraseHint, validPassphrase } from "./transfer-passphrase"
 
 const magic = "CodexToolkit.1."
 export const transferLimit = 192 * 1024
@@ -43,7 +44,7 @@ function transferAccount(value: unknown) {
 }
 
 async function keyFor(passphrase: string, salt: Buffer) {
-  if (passphrase.length < 12 || passphrase.length > 256) throw new Error("Use a passphrase of 12 to 256 characters.")
+  if (!validPassphrase(passphrase)) throw new Error(passphraseHint)
   return derive(passphrase, salt, 32, { N: 32_768, maxmem: 64 * 1024 * 1024 })
 }
 

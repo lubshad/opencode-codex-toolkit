@@ -13,7 +13,8 @@ export const accountTransferIpc = Ipc.define({
   id: "opencode-codex-toolkit.account-transfer",
   methods: {
     export: { input: Schema.Struct({ ...base, id: Schema.String }), output: result },
-    import: { input: Schema.Struct(base), output: result },
+    chooseBackup: { input: Schema.Struct({}), output: Schema.NullOr(Schema.String) },
+    import: { input: Schema.Struct({ ...base, bundle: Schema.String }), output: result },
   },
 })
 
@@ -64,16 +65,17 @@ export function setupAccountTransferDesktop(ctx: MainContext) {
       }
       return "exported"
     },
-    import: async ({ serverID, passphrase }, caller) => {
+    chooseBackup: async (_input, caller) => {
       const window = BrowserWindow.fromId(caller.window)
-      if (!window) return "cancelled"
-      const server = client(serverID)
+      if (!window) return null
       const file = await dialog.showOpenDialog(window, { title: "Import account with Codex profile", properties: ["openFile"], filters })
-      if (file.canceled || !file.filePaths[0]) return "cancelled"
-      let bundle: string
+      if (file.canceled || !file.filePaths[0]) return null
+      return readBackup(file.filePaths[0])
+    },
+    import: async ({ serverID, passphrase, bundle }, caller) => {
+      const server = client(serverID)
       let account: Awaited<ReturnType<typeof decryptTransfer>>
       try {
-        bundle = await readBackup(file.filePaths[0])
         account = await decryptTransfer(bundle, passphrase)
       } catch {
         throw new Error("Could not open the backup. Check the file and passphrase.")
