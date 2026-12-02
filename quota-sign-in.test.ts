@@ -1,0 +1,122 @@
+import assert from "node:assert/strict"
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test } from "node:test"
+import type { QuotaAccount, SignInMethod, SignInPrompt } from "./quota-rpc"
+
+test("links a profile, exports an encrypted backup, and requires confirmation again on restore", async () => {
+  const home = await mkdtemp(join(tmpdir(), "codex-toolkit-test-"))
+  const originalHome = process.env.HOME
+  const originalPath = process.env.PATH
+  const browserPid = join(home, "browser.pid")
+  process.env.HOME = home
+  process.env.PATH = `${home}:${originalPath}`
+  try {
+    await writeFile(join(home, "codex"), `#!/usr/bin/env node
+const { createInterface } = require("node:readline")
+const fs = require("node:fs")
+const reply = (message) => console.log(JSON.stringify(message))
+createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method, params } = JSON.parse(line)
+  if (method === "initialize") reply({ id, result: {} })
+  if (method === "account/login/start" && params.type === "chatgpt") {
+    fs.writeFileSync(${JSON.stringify(browserPid)}, String(process.pid))
+    reply({ id, result: { loginId: "browser", authUrl: "https://auth.openai.com/browser" } })
+  }
+  if (method === "account/login/start" && params.type === "chatgptDeviceCode") {
+    try {
+      process.kill(Number(fs.readFileSync(${JSON.stringify(browserPid)}, "utf8")), 0)
+      throw new Error("The browser sign-in was still running")
+    } catch (error) {
+      if (error.code !== "ESRCH") throw error
+    }
+    fs.writeFileSync("auth.json", JSON.stringify({
+      auth_mode: "chatgpt", tokens: { id_token: "test-id-token", access_token: "test-codex-access", refresh_token: "test-codex-refresh" },
+    }))
+    reply({ id, result: { loginId: "device", verificationUrl: "https://auth.openai.com/codex/device", userCode: "TEST-CODE" } })
+    reply({ method: "account/login/completed", params: { loginId: "device", success: true } })
+  }
+  if (method === "account/read") reply({ id, result: fs.existsSync("auth.json")
+    ? { account: { type: "chatgpt", email: "test@example.com", workspaceName: "Test" } }
+    : {} })
+  if (method === "account/rateLimits/read") reply({ id, result: {} })
+})
+`, { mode: 0o700 })
+
+    const { setupQuotaStatus } = await import("./quota-status")
+    const { profileName, profilesDirectory } = await import("./profile-cleanup")
+    assert.equal(profilesDirectory, join(home, ".local/share/opencode-codex-toolkit/profiles"))
+    const storage = new Map<string, string>()
+    const id = "test"
+    const account = { id, label: "Test", type: "credential", method: "oauth" }
+    const accounts = [account]
+    const value = { type: "oauth", methodID: "chatgpt-token-sharing", access: "test-openai-access", refresh: "test-openai-refresh", expires: 0 }
+    const credentials = new Map([[id, value]])
+    let handlers!: {
+      accounts(input: object): Promise<QuotaAccount[]>
+      connect(input: { id: string; method?: SignInMethod }): Promise<SignInPrompt>
+      confirm(input: { id: string; identity: string }): Promise<object>
+      exportAccount(input: { id: string; passphrase: string }): Promise<{ bundle: string }>
+      restoreProfile(input: { id: string; passphrase: string; bundle: string }): Promise<{ restored: boolean }>
+    }
+    await setupQuotaStatus({
+      integration: {
+        get: async () => ({ data: { connections: accounts } }),
+        connection: { active: async () => account, resolve: async (saved: typeof account) => credentials.get(saved.id) },
+      },
+      storage: { get: async (key: string) => storage.get(key), set: async (key: string, value: string) => { storage.set(key, value) } },
+      rpc: { register: async (_contract: unknown, registered: typeof handlers) => { handlers = registered } },
+    } as unknown as Parameters<typeof setupQuotaStatus>[0])
+
+    const browser = { method: "browser", url: "https://auth.openai.com/browser" }
+    assert.deepEqual(await handlers.connect({ id }), browser)
+    assert.deepEqual(await handlers.connect({ id, method: "browser" }), browser)
+    assert.equal((await handlers.accounts({}))[0].state, "authorizing")
+    assert.deepEqual(await handlers.connect({ id, method: "device" }), {
+      method: "device", url: "https://auth.openai.com/codex/device", code: "TEST-CODE",
+    })
+    const completed = await (async () => {
+      for (let count = 0; count < 100; count++) {
+        const [row] = await handlers.accounts({})
+        if (row.state !== "authorizing") return row
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      throw new Error("Sign-in did not finish")
+    })()
+    assert.equal(completed.state, "confirm")
+    assert.equal(completed.description, "test@example.com · Test")
+    await handlers.confirm({ id, identity: completed.identity })
+    assert.equal((await handlers.accounts({}))[0].state, "linked")
+
+    const passphrase = "a long test passphrase"
+    const { bundle } = await handlers.exportAccount({ id, passphrase })
+    assert.ok(!bundle.includes("test-openai-access") && !bundle.includes("test-codex-access"))
+    assert.deepEqual(await handlers.restoreProfile({ id, passphrase, bundle }), { restored: false })
+
+    const destination = "destination"
+    accounts.push({ ...account, id: destination })
+    const restore = { id: destination, passphrase, bundle }
+    credentials.set(destination, { ...value, refresh: "different-account" })
+    assert.deepEqual(await handlers.restoreProfile(restore), { restored: false })
+    credentials.set(destination, value)
+    assert.deepEqual(await handlers.restoreProfile({ ...restore, passphrase: "the wrong passphrase" }), { restored: false })
+    const tamperAt = Math.floor(bundle.length / 2)
+    const tampered = bundle.slice(0, tamperAt) + (bundle[tamperAt] === "A" ? "B" : "A") + bundle.slice(tamperAt + 1)
+    assert.deepEqual(await handlers.restoreProfile({ ...restore, bundle: tampered }), { restored: false })
+    assert.equal(storage.get(`profile/${destination}`), undefined)
+    assert.deepEqual(await handlers.restoreProfile(restore), { restored: true })
+    assert.deepEqual(await handlers.restoreProfile(restore), { restored: false })
+    assert.equal((await handlers.accounts({})).find(row => row.id === destination)?.state, "confirm")
+    const auth = await stat(join(profilesDirectory, profileName(destination), "auth.json"))
+    if (process.platform !== "win32") assert.equal(auth.mode & 0o777, 0o600)
+    await handlers.confirm({ id: destination, identity: completed.identity })
+    assert.equal((await handlers.accounts({})).find(row => row.id === destination)?.state, "linked")
+  } finally {
+    if (originalHome === undefined) delete process.env.HOME
+    else process.env.HOME = originalHome
+    if (originalPath === undefined) delete process.env.PATH
+    else process.env.PATH = originalPath
+    await rm(home, { force: true, recursive: true })
+  }
+})

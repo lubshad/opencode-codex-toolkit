@@ -2,10 +2,9 @@ import { spawn } from "node:child_process"
 import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
-import type { ResetWindow } from "./quota-rpc"
+import type { ResetWindow, SignInMethod, SignInPrompt } from "./quota-rpc"
 import { profilesDirectory, profileName, profileUsers } from "./profile-cleanup"
 
-export type DevicePrompt = { url: string; code: string }
 export type ProfileReading = { identity: string; description: string; windows: ResetWindow[]; unavailable: boolean; resetCredits: number | null }
 
 export async function withProfile<T>(credentialID: string, timeoutMs: number, run: (server: {
@@ -26,6 +25,7 @@ export async function withProfile<T>(credentialID: string, timeoutMs: number, ru
   const child = spawn("codex", ["-c", 'cli_auth_credentials_store="file"', "app-server"], {
     cwd: home, env, stdio: ["pipe", "pipe", "ignore"],
   })
+  const closed = new Promise<void>(resolve => child.once("close", () => resolve()))
   const lines = createInterface({ input: child.stdout })
   const replies = lines[Symbol.asyncIterator]()
   child.on("error", () => lines.close())
@@ -57,7 +57,7 @@ export async function withProfile<T>(credentialID: string, timeoutMs: number, ru
     for (;;) {
       const message = await nextEvent()
       if (message.method !== "account/login/completed" || message.params?.loginId !== loginId) continue
-      if (!message.params.success) throw new Error("Device sign-in did not complete")
+      if (!message.params.success) throw new Error("Codex sign-in did not complete")
       return
     }
   }
@@ -67,24 +67,30 @@ export async function withProfile<T>(credentialID: string, timeoutMs: number, ru
     child.stdin.write('{"method":"initialized"}\n')
     return await run({ call, waitForLogin, nextEvent, home })
   } finally {
+    lines.close()
+    child.kill("SIGKILL")
+    await closed
     users.delete(removal)
     if (!users.size) profileUsers.delete(profile)
     clearTimeout(timer)
     signal?.removeEventListener("abort", abort)
-    lines.close()
-    child.kill()
   }
 }
 
-export async function loginProfile(id: string, ready: (prompt: DevicePrompt) => void) {
+export async function loginProfile(id: string, method: SignInMethod, ready: (prompt: SignInPrompt) => void, signal: AbortSignal) {
+  signal.throwIfAborted()
   await mkdir(join(profilesDirectory, profileName(id)), { recursive: true, mode: 0o700 })
-  return withProfile(id, 15 * 60_000, async server => {
-    const login = await server.call("account/login/start", { type: "chatgptDeviceCode" })
-    const url = new URL(login.verificationUrl)
-    if (url.protocol !== "https:" || !login.userCode || !login.loginId) throw new Error("Invalid Codex device prompt")
-    ready({ url: url.href, code: login.userCode })
+  signal.throwIfAborted()
+  const browser = method === "browser"
+  return withProfile(id, (browser ? 5 : 15) * 60_000, async server => {
+    const login = await server.call("account/login/start", { type: browser ? "chatgpt" : "chatgptDeviceCode" })
+    const url = new URL(browser ? login.authUrl : login.verificationUrl)
+    if (url.protocol !== "https:" || url.username || url.password || !login.loginId ||
+      (!browser && (typeof login.userCode !== "string" || !login.userCode))) throw new Error("Invalid Codex sign-in prompt")
+    signal.throwIfAborted()
+    ready(browser ? { method, url: url.href } : { method, url: url.href, code: login.userCode })
     await server.waitForLogin(login.loginId)
-  })
+  }, signal)
 }
 
 async function snapshot(server: { call(method: string, params: object): Promise<any> }): Promise<ProfileReading | null> {

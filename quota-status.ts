@@ -1,10 +1,20 @@
 import type { Plugin } from "@opencode/plugin"
-import { consumeResetCredit, loginProfile, readProfile, type DevicePrompt } from "./codex-quota"
-import { quotaRpc, type QuotaAccount } from "./quota-rpc"
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
+import { join } from "node:path"
+import { decryptTransfer, encryptTransfer, transferCredential } from "./account-transfer"
+import { consumeResetCredit, loginProfile, readProfile } from "./codex-quota"
+import { profileName, profilesDirectory } from "./profile-cleanup"
+import { quotaRpc, type QuotaAccount, type SignInMethod, type SignInPrompt } from "./quota-rpc"
 
-const attempts = new Map<string, Promise<DevicePrompt>>()
+const attempts = new Map<string, {
+  method: SignInMethod
+  controller: AbortController
+  prompt: Promise<SignInPrompt>
+  done: Promise<void>
+}>()
 const loginErrors = new Set<string>()
 const redeeming = new Set<string>()
+const transferring = new Set<string>()
 const cache = new Map<string, { expires: number; reading: ReturnType<typeof readProfile> }>()
 function reading(id: string) {
   const saved = cache.get(id)
@@ -24,6 +34,21 @@ export async function setupQuotaStatus(ctx: Plugin.Context) {
     const { id } = input as { id: string }
     if (!(await accounts()).some(account => account.id === id)) throw new Error("Unknown OpenAI credential")
     return id
+  }
+  async function transfer<T>(id: string, run: () => Promise<T>) {
+    if (attempts.has(id) || redeeming.has(id) || transferring.has(id)) throw new Error("Another account operation is in progress.")
+    transferring.add(id)
+    try {
+      return await run()
+    } finally {
+      transferring.delete(id)
+      cache.delete(id)
+    }
+  }
+  async function connection(id: string) {
+    const saved = (await accounts()).find(account => account.id === id)
+    if (!saved) throw new Error("Unknown OpenAI credential")
+    return { label: saved.label, value: transferCredential(await ctx.integration.connection.resolve(saved)) }
   }
   await ctx.rpc.register(quotaRpc, {
     accounts: async () => {
@@ -50,7 +75,7 @@ export async function setupQuotaStatus(ctx: Plugin.Context) {
       const id = await credential(input)
       const { identity, idempotencyKey } = input as { identity: string; idempotencyKey: string }
       if (!identity || await ctx.storage.get(`profile/${id}`) !== identity) throw new Error("Confirm the linked account first.")
-      if (attempts.has(id) || redeeming.has(id)) throw new Error("Another account operation is in progress.")
+      if (attempts.has(id) || redeeming.has(id) || transferring.has(id)) throw new Error("Another account operation is in progress.")
       redeeming.add(id)
       try {
         const outcome = await consumeResetCredit(id, identity, idempotencyKey)
@@ -63,37 +88,89 @@ export async function setupQuotaStatus(ctx: Plugin.Context) {
     },
     connect: async input => {
       const id = await credential(input)
-      if (redeeming.has(id)) throw new Error("A reset is in progress.")
-      const existing = attempts.get(id)
-      if (existing) return existing
-      let ready!: (prompt: DevicePrompt) => void
+      const { method = "browser" } = input as { method?: SignInMethod }
+      for (let existing = attempts.get(id); existing; existing = attempts.get(id)) {
+        if (!existing.controller.signal.aborted) {
+          if (existing.method === method) return existing.prompt
+          existing.controller.abort()
+        }
+        // Wait for Codex to exit before another process can write to this profile.
+        await existing.done
+      }
+      if (redeeming.has(id) || transferring.has(id)) throw new Error("Another account operation is in progress.")
+      const controller = new AbortController()
+      let ready!: (prompt: SignInPrompt) => void
       let failed!: (error: unknown) => void
-      const prompt = new Promise<DevicePrompt>((resolve, reject) => { ready = resolve; failed = reject })
-      attempts.set(id, prompt)
+      const prompt = new Promise<SignInPrompt>((resolve, reject) => { ready = resolve; failed = reject })
       loginErrors.delete(id)
-      void (async () => {
+      cache.delete(id)
+      const done = Promise.resolve().then(async () => {
         try {
           // Persist the unconfirmed state first, including across service restarts.
           await ctx.storage.set(`profile/${id}`, "pending")
-          await loginProfile(id, ready)
+          await loginProfile(id, method, ready, controller.signal)
         } catch (error) {
-          loginErrors.add(id)
+          if (!controller.signal.aborted) loginErrors.add(id)
           failed(error)
         } finally {
           attempts.delete(id)
           cache.delete(id)
         }
-      })()
+      })
+      attempts.set(id, { method, controller, prompt, done })
       return prompt
     },
     confirm: async input => {
       const id = await credential(input)
       const profile = await reading(id)
-      if (attempts.has(id) || !profile || profile.identity !== (input as { identity: string }).identity) {
+      if (attempts.has(id) || transferring.has(id) || !profile || profile.identity !== (input as { identity: string }).identity) {
         throw new Error("Profile changed; check the identity again")
       }
       await ctx.storage.set(`profile/${id}`, profile.identity)
       return {}
+    },
+    exportAccount: async input => {
+      const { id, passphrase } = input as { id: string; passphrase: string }
+      return transfer(id, async () => {
+        try {
+          const { label, value } = await connection(id)
+          const profile = await readProfile(id)
+          if (!profile || await ctx.storage.get(`profile/${id}`) !== profile.identity) throw new Error("Unconfirmed profile.")
+          const auth = await readFile(join(profilesDirectory, profileName(id), "auth.json"), "utf8")
+          return { bundle: await encryptTransfer({
+            label, sourceID: id, credential: value, codex: JSON.parse(auth), identity: profile.identity,
+          }, passphrase) }
+        } catch {
+          // Never propagate parser errors or credential values through RPC failures.
+          throw new Error("Could not export this linked ChatGPT account.")
+        }
+      })
+    },
+    restoreProfile: async input => {
+      const { id, passphrase, bundle } = input as { id: string; passphrase: string; bundle: string }
+      return transfer(id, async () => {
+        const home = join(profilesDirectory, profileName(id))
+        let created = false
+        try {
+          const account = await decryptTransfer(bundle, passphrase)
+          const { value } = await connection(id)
+          if (id === account.sourceID || value.refresh !== account.credential.refresh ||
+            await ctx.storage.get(`profile/${id}`) != null) return { restored: false }
+          await mkdir(profilesDirectory, { recursive: true, mode: 0o700 })
+          await mkdir(home, { mode: 0o700 })
+          created = true
+          await writeFile(join(home, "auth.json"), JSON.stringify(account.codex), { mode: 0o600, flag: "wx" })
+          const profile = await readProfile(id)
+          if (profile?.identity !== account.identity || profile.unavailable) return { restored: false }
+          await ctx.storage.set(`profile/${id}`, "pending")
+          created = false
+          return { restored: true }
+        } catch {
+          return { restored: false }
+        } finally {
+          if (created) await rm(home, { recursive: true, force: true }).catch(() => {})
+        }
+      })
     },
   })
 }

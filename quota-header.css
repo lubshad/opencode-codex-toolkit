@@ -60,6 +60,30 @@
   width: 100%;
 }
 
+.codex-usage-account-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.codex-usage-account-menu { position: relative; }
+.codex-usage-account-menu summary {
+  padding: 0 6px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.codex-usage-account-menu > button {
+  position: absolute;
+  z-index: 1;
+  right: 0;
+  width: max-content;
+  max-width: calc(100vw - 48px);
+  border: 1px solid var(--border-base, GrayText);
+  background: var(--surface-raised-base, Canvas);
+}
+
 .codex-usage-window {
   display: grid;
   gap: 2px;
