@@ -1,0 +1,36 @@
+{
+  "name": "opencode-codex-toolkit",
+  "version": "0.1.0",
+  "description": "Codex account rotation, quota display, and subscription-backed image generation for OpenCode.",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lubshad/opencode-codex-toolkit.git"
+  },
+  "exports": {
+    ".": "./dist/index.js",
+    "./gui-experimental": "./dist/gui-experimental.cjs"
+  },
+  "files": [
+    "dist/index.js",
+    "dist/gui-experimental.cjs"
+  ],
+  "scripts": {
+    "build:server": "bun build index.ts --target=node --format=esm --external '@opencode/*' --outfile dist/index.js",
+    "build:gui": "vite build",
+    "build": "npm run build:server && npm run build:gui",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@opencode/plugin": "^2.4.3"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "devDependencies": {
+    "solid-js": "^1.9.20",
+    "vite": "^7.3.8",
+    "vite-plugin-solid": "^2.11.17"
+  }
+}
