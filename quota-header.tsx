@@ -1,0 +1,266 @@
+import { Plugin, Slot, Style } from "@opencode/plugin/gui"
+import { createEffect, createSignal, For, getOwner, onCleanup, onMount, runWithOwner, Show } from "solid-js"
+import { createStore, reconcile } from "solid-js/store"
+import { quotaRpc, type QuotaAccount, type ResetWindow } from "./quota-rpc"
+import styles from "./quota-header.css?inline"
+
+function weeklyWindow(account?: QuotaAccount) {
+  return account?.windows.find(window => window.minutes === 10080)
+}
+
+function shortWindow(account: QuotaAccount) {
+  return account.windows.filter(window => window.minutes < 10080)
+    .sort((a, b) => a.minutes - b.minutes)[0]
+}
+
+function shortWindowName(minutes: number) {
+  return `${minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`} window`
+}
+
+function resetLabel(reset: number | null) {
+  if (reset == null) return "Reset time unavailable"
+  const minutes = Math.ceil((reset - Date.now()) / 60_000)
+  if (minutes <= 0) return "Reset time passed · awaiting update"
+  if (minutes < 60) return `Resets in ${minutes}m`
+  const hours = Math.floor(minutes / 60)
+  const duration = hours < 24
+    ? `${hours}h ${minutes % 60}m`
+    : `${Math.floor(hours / 24)}d ${hours % 24}h`
+  return `Resets in ${duration}`
+}
+
+function UsageWindow(props: { name: string; window: ResetWindow }) {
+  const remaining = () => props.window.remaining
+  return (
+    <div class="codex-usage-window">
+      <div class="codex-usage-row">
+        <strong>{props.name}</strong>
+        <span>{remaining() == null ? "Remaining unavailable" : `${remaining()}% remaining`}</span>
+      </div>
+      <Show when={remaining() != null}>
+        <progress aria-label={`${props.name} quota remaining`} max={100} value={remaining() ?? 0} />
+      </Show>
+      <div>{resetLabel(props.window.reset)}</div>
+      <Show when={props.window.reset != null}>
+        <small>Reset at {new Date(props.window.reset ?? 0).toLocaleString()}</small>
+      </Show>
+      <small>{props.window.source} · observed {new Date(props.window.observed).toLocaleString()}</small>
+    </div>
+  )
+}
+
+const outcomes: Record<string, string> = {
+  reset: "Codex limits reset.",
+  nothingToReset: "Nothing to reset.",
+  noCredit: "No reset credit available.",
+  alreadyRedeemed: "Reset credit already redeemed.",
+}
+
+export default Plugin.define({
+  setup(ctx) {
+    const ui = ctx.ui
+    ctx.add(Style, styles)
+    ctx.add(Slot, {
+      at: "session.header",
+      render(input) {
+        let trigger!: HTMLSpanElement
+        let popover!: HTMLElement
+        const [accounts, setAccounts] = createStore<QuotaAccount[]>([])
+        const [status, setStatus] = createSignal("Loading Codex limits…")
+        const [pending, setPending] = createSignal<Record<string, "sign-in" | "credit" | undefined>>({})
+        const [feedback, setFeedback] = createSignal<Record<string, string | undefined>>({})
+        const [prompts, setPrompts] = createSignal<Record<string, { url: string; code: string }>>({})
+        const retryKeys = new Map<string, string>()
+        const weeklyRemaining = () => weeklyWindow(accounts.find(account => account.active))?.remaining
+        const badge = () => {
+          const remaining = weeklyRemaining()
+          return remaining == null ? "Codex Usage" : `Codex · Weekly ${remaining}% remaining`
+        }
+
+        let current: { refresh(force?: boolean): Promise<void>; owner: NonNullable<ReturnType<typeof getOwner>> } | undefined
+        createEffect(() => {
+          if (!input.active) return
+          const client = input.session.server.client
+          let loading = false
+          let revision = 0
+          const scope = { refresh, owner: getOwner()! }
+          current = scope
+          setAccounts([])
+          setStatus("Loading Codex limits…")
+          void refresh()
+          const timer = setInterval(refresh, 30_000)
+          onCleanup(() => {
+            current = undefined
+            clearInterval(timer)
+            if (popover?.matches(":popover-open")) popover.hidePopover()
+          })
+
+          async function refresh(force = false) {
+            if (current !== scope || (loading && !force)) return
+            const request = ++revision
+            loading = true
+            try {
+              const result = await client.rpc(quotaRpc).accounts({}) as QuotaAccount[]
+              if (current !== scope || request !== revision) return
+              setAccounts(reconcile(result))
+              setStatus(result.length ? "" : "No saved ChatGPT accounts")
+            } catch {
+              if (current !== scope || request !== revision) return
+              setAccounts([])
+              setStatus("Codex limits unavailable")
+            } finally {
+              if (request === revision) loading = false
+            }
+          }
+        })
+
+        onMount(() => {
+          const button = trigger.querySelector("button")
+          if (button) {
+            button.popoverTargetElement = popover
+            button.setAttribute("aria-label", "Show Codex usage")
+          }
+        })
+
+        function onPopoverToggle(event: ToggleEvent) {
+          if (event.newState !== "open") return
+          const bounds = trigger.getBoundingClientRect()
+          popover.style.setProperty("--codex-usage-top", `${bounds.bottom + 6}px`)
+          popover.style.setProperty("--codex-usage-right", `${Math.max(8, innerWidth - bounds.right)}px`)
+          void current?.refresh()
+        }
+
+        async function updateSignIn(account: QuotaAccount) {
+          if (pending()[account.id]) return
+          const scope = current
+          const rpc = input.session.server.client.rpc(quotaRpc)
+          setPending(previous => ({ ...previous, [account.id]: "sign-in" }))
+          setFeedback(previous => ({ ...previous, [account.id]: undefined }))
+          try {
+            if (account.state === "confirm") {
+              await rpc.confirm({ id: account.id, identity: account.identity })
+              setPrompts(previous => {
+                const next = { ...previous }
+                delete next[account.id]
+                return next
+              })
+            } else {
+              const prompt = await rpc.connect({ id: account.id }) as { url: string; code: string }
+              setPrompts(previous => ({ ...previous, [account.id]: prompt }))
+            }
+            await scope?.refresh(true)
+          } catch {
+            setFeedback(previous => ({ ...previous, [account.id]: "Could not update Codex sign-in. Try again." }))
+          } finally {
+            setPending(previous => ({ ...previous, [account.id]: undefined }))
+          }
+        }
+
+        async function useCredit(account: QuotaAccount) {
+          const scope = current
+          if (!scope || pending()[account.id]) return
+          const rpc = input.session.server.client.rpc(quotaRpc)
+          popover.hidePopover()
+          const confirmed = await runWithOwner(scope.owner, () => ctx.dialogs.confirm({
+            title: "Use a reset credit?",
+            description: `Use 1 reset credit to reset Codex limits for ${account.label} now?`,
+            confirm: "Use 1 credit",
+            danger: true,
+          }))
+          if (current !== scope) return
+          if (!popover.matches(":popover-open")) {
+            const button = trigger.querySelector("button")
+            button?.focus()
+            button?.click()
+          }
+          if (!confirmed || pending()[account.id]) return
+
+          const key = retryKeys.get(account.id) ?? crypto.randomUUID()
+          retryKeys.set(account.id, key)
+          setPending(previous => ({ ...previous, [account.id]: "credit" }))
+          setFeedback(previous => ({ ...previous, [account.id]: undefined }))
+          try {
+            const result = await rpc.redeem({ id: account.id, identity: account.identity, idempotencyKey: key }) as { outcome: string }
+            setFeedback(previous => ({ ...previous, [account.id]: outcomes[result.outcome] }))
+            retryKeys.delete(account.id)
+          } catch {
+            setFeedback(previous => ({
+              ...previous,
+              [account.id]: "Could not confirm the reset. Check the refreshed limits before retrying.",
+            }))
+          } finally {
+            await current?.refresh(true)
+            setPending(previous => ({ ...previous, [account.id]: undefined }))
+          }
+        }
+
+        return (
+          <>
+            <span ref={trigger} class="codex-usage-trigger">
+              <ui.Button variant="ghost" size="small">
+                <span class="codex-usage-label">{badge()}</span> <span aria-hidden="true">▾</span>
+              </ui.Button>
+            </span>
+            <section ref={popover} popover="auto" aria-label="Codex Usage" class="codex-usage" on:beforetoggle={onPopoverToggle}>
+              <h2>Codex Usage</h2>
+              <For each={accounts}>
+                {account => {
+                  const id = account.id
+                  const weekly = () => weeklyWindow(account)
+                  const short = () => shortWindow(account)
+                  const prompt = () => account.state === "authorizing" && prompts()[id]
+                  return (
+                    <div class="codex-usage-account">
+                      <div class="codex-usage-row">
+                        <h3>{account.label}</h3>
+                        <Show when={account.active}><small>Active</small></Show>
+                      </div>
+                      <Show when={account.description}><small>{account.description}</small></Show>
+                      <Show when={["connect", "reconnect", "authorizing", "confirm"].includes(account.state)}>
+                        <ui.Button size="small" busy={pending()[id] === "sign-in"} onClick={() => void updateSignIn(account)}>
+                          {account.state === "confirm" ? "Confirm account"
+                            : account.state === "authorizing" ? "Show sign-in code" : "Connect Codex profile"}
+                        </ui.Button>
+                      </Show>
+                      <Show when={prompt()}>
+                        {signIn => (
+                          <div class="codex-usage-row">
+                            <ui.Button size="small" variant="ghost" onClick={() => ctx.system.openExternal(signIn().url)}>
+                              Open device sign-in
+                            </ui.Button>
+                            <span>Code: <code>{signIn().code}</code></span>
+                          </div>
+                        )}
+                      </Show>
+                      <Show when={weekly()} fallback={<small>Weekly limit unavailable</small>}>
+                        {window => <UsageWindow name="Weekly" window={window()} />}
+                      </Show>
+                      <Show when={short()}>
+                        {window => <UsageWindow name={shortWindowName(window().minutes)} window={window()} />}
+                      </Show>
+                      <div class="codex-usage-row codex-usage-credits">
+                        <span>Reset credits: {account.resetCredits ?? "N/A"}</span>
+                        <Show when={account.state === "linked" && ((account.resetCredits ?? 0) > 0 || pending()[id] === "credit")}>
+                          <ui.Button size="small" busy={pending()[id] === "credit"} onClick={() => void useCredit({ ...account })}>
+                            {pending()[id] === "credit" ? "Using credit…" : "Use a reset credit"}
+                          </ui.Button>
+                        </Show>
+                      </div>
+                      <Show when={feedback()[id]}><p role="status">{feedback()[id]}</p></Show>
+                    </div>
+                  )
+                }}
+              </For>
+              <Show when={status()}>
+                <div class="codex-usage-status" role="status">
+                  <Show when={status() === "Loading Codex limits…"}><ui.Loader size="small" /></Show>
+                  {status()}
+                </div>
+              </Show>
+            </section>
+          </>
+        )
+      },
+    })
+  },
+})
