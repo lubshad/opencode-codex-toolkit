@@ -1,4 +1,5 @@
 import { Rpc } from "@opencode/plugin/rpc"
+import { transferLimit } from "./account-transfer"
 
 export type ResetWindow = {
   minutes: number
@@ -13,6 +14,14 @@ export type QuotaAccount = {
   state: string; description: string; identity: string
   resetCredits: number | null
 }
+
+export type SignInMethod = "browser" | "device"
+export type SignInPrompt =
+  | { method: "browser"; url: string }
+  | { method: "device"; url: string; code: string }
+
+const passphrase = { type: "string", minLength: 12, maxLength: 256 } as const
+const bundle = { type: "string", maxLength: transferLimit } as const
 
 export const quotaRpc = Rpc.define({
   id: "opencode-codex-toolkit.quota",
@@ -54,12 +63,31 @@ export const quotaRpc = Rpc.define({
       } },
     },
     connect: {
-      input: { type: "object", required: ["id"], properties: { id: { type: "string" } } },
-      output: { type: "object", required: ["url", "code"], properties: { url: { type: "string" }, code: { type: "string" } } },
+      input: { type: "object", required: ["id"], additionalProperties: false, properties: {
+        id: { type: "string" }, method: { type: "string", enum: ["browser", "device"] },
+      } },
+      output: { oneOf: [
+        { type: "object", required: ["method", "url"], additionalProperties: false, properties: {
+          method: { const: "browser" }, url: { type: "string" },
+        } },
+        { type: "object", required: ["method", "url", "code"], additionalProperties: false, properties: {
+          method: { const: "device" }, url: { type: "string" }, code: { type: "string" },
+        } },
+      ] },
     },
     confirm: {
       input: { type: "object", required: ["id", "identity"], properties: { id: { type: "string" }, identity: { type: "string" } } },
       output: { type: "object" },
+    },
+    exportAccount: {
+      input: { type: "object", required: ["id", "passphrase"], additionalProperties: false,
+        properties: { id: { type: "string" }, passphrase } },
+      output: { type: "object", required: ["bundle"], properties: { bundle } },
+    },
+    restoreProfile: {
+      input: { type: "object", required: ["id", "passphrase", "bundle"], additionalProperties: false,
+        properties: { id: { type: "string" }, passphrase, bundle } },
+      output: { type: "object", required: ["restored"], properties: { restored: { type: "boolean" } } },
     },
   },
   events: {},

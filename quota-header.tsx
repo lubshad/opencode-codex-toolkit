@@ -1,8 +1,9 @@
 import { Plugin, Slot, Style } from "@opencode/plugin/gui"
 import { createEffect, createSignal, For, getOwner, onCleanup, onMount, runWithOwner, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
+import { accountTransferIpc, setupAccountTransferDesktop } from "./account-transfer-desktop"
 import { scheduleQuotaRefresh } from "./quota-refresh"
-import { quotaRpc, type QuotaAccount, type ResetWindow } from "./quota-rpc"
+import { quotaRpc, type QuotaAccount, type ResetWindow, type SignInMethod, type SignInPrompt } from "./quota-rpc"
 import styles from "./quota-header.css?inline"
 
 function weeklyWindow(account?: QuotaAccount) {
@@ -58,6 +59,7 @@ const outcomes: Record<string, string> = {
 }
 
 export default Plugin.define({
+  main: setupAccountTransferDesktop,
   setup(ctx) {
     const ui = ctx.ui
     ctx.add(Style, styles)
@@ -70,7 +72,9 @@ export default Plugin.define({
         const [status, setStatus] = createSignal("Loading Codex limits…")
         const [pending, setPending] = createSignal<Record<string, "sign-in" | "credit" | undefined>>({})
         const [feedback, setFeedback] = createSignal<Record<string, string | undefined>>({})
-        const [prompts, setPrompts] = createSignal<Record<string, { url: string; code: string }>>({})
+        const [prompts, setPrompts] = createSignal<Record<string, SignInPrompt | undefined>>({})
+        const [transferBusy, setTransferBusy] = createSignal(false)
+        const [transferStatus, setTransferStatus] = createSignal("")
         const retryKeys = new Map<string, string>()
         const weeklyRemaining = () => weeklyWindow(accounts.find(account => account.active))?.remaining
         const badge = () => {
@@ -132,28 +136,33 @@ export default Plugin.define({
           void current?.refresh()
         }
 
-        async function updateSignIn(account: QuotaAccount) {
+        async function updateSignIn(account: QuotaAccount, method?: SignInMethod) {
           if (pending()[account.id]) return
           const scope = current
+          if (!scope) return
           const rpc = input.session.server.client.rpc(quotaRpc)
           setPending(previous => ({ ...previous, [account.id]: "sign-in" }))
           setFeedback(previous => ({ ...previous, [account.id]: undefined }))
           try {
-            if (account.state === "confirm") {
+            if (!method) {
               await rpc.confirm({ id: account.id, identity: account.identity })
-              setPrompts(previous => {
-                const next = { ...previous }
-                delete next[account.id]
-                return next
-              })
+              setPrompts(previous => ({ ...previous, [account.id]: undefined }))
             } else {
-              const prompt = await rpc.connect({ id: account.id }) as { url: string; code: string }
+              setPrompts(previous => ({ ...previous, [account.id]: undefined }))
+              const prompt = await rpc.connect({ id: account.id, method }) as SignInPrompt
+              if (current !== scope) return
               setPrompts(previous => ({ ...previous, [account.id]: prompt }))
+              if (prompt.method === "browser") ctx.system.openExternal(prompt.url)
             }
-            await scope?.refresh(true)
           } catch {
-            setFeedback(previous => ({ ...previous, [account.id]: "Could not update Codex sign-in. Try again." }))
+            setFeedback(previous => ({
+              ...previous,
+              [account.id]: method === "browser"
+                ? "Could not open browser sign-in. Try again or use a device code."
+                : "Could not update Codex sign-in. Try again.",
+            }))
           } finally {
+            await scope.refresh(true)
             setPending(previous => ({ ...previous, [account.id]: undefined }))
           }
         }
@@ -196,6 +205,67 @@ export default Plugin.define({
           }
         }
 
+        async function transferAccount(account?: QuotaAccount) {
+          const scope = current
+          if (!scope || transferBusy()) return
+          const serverID = input.session.server.id
+          setTransferBusy(true)
+          setTransferStatus("")
+          popover.hidePopover()
+          const prompt = (options: Parameters<typeof ctx.dialogs.prompt>[0]) =>
+            runWithOwner(scope.owner, () => ctx.dialogs.prompt({ ...options, secret: true }))
+          try {
+            const passphrase = await prompt(account ? {
+              title: "Protect the account backup",
+              description: `Choose a passphrase of at least 12 characters. The backup for ${account.label} contains live ChatGPT and Codex sign-ins.`,
+              submit: "Continue",
+            } : {
+              title: "Unlock account backup",
+              description: "Enter the passphrase used to encrypt the backup.",
+              submit: "Choose backup file",
+            })
+            if (passphrase == null || current !== scope) return
+            if (passphrase.length < 12 || passphrase.length > 256) {
+              setTransferStatus("Use a passphrase of 12 to 256 characters.")
+              return
+            }
+            if (account) {
+              const confirmation = await prompt({ title: "Confirm backup passphrase", submit: "Choose save location" })
+              if (confirmation == null || current !== scope) return
+              if (confirmation !== passphrase) {
+                setTransferStatus("The passphrases didn’t match. Try exporting again.")
+                return
+              }
+            }
+            const ipc = ctx.main(accountTransferIpc)
+            const result = account
+              ? await ipc.export({ serverID, id: account.id, passphrase })
+              : await ipc.import({ serverID, passphrase })
+            if (current !== scope) return
+            if (result === "exported") setTransferStatus("Encrypted account backup saved.")
+            if (result === "imported") setTransferStatus("Account imported. Verify the email and workspace, then confirm the Codex profile.")
+            if (result === "relink") setTransferStatus("OpenCode sign-in imported. Sign in again to link the Codex profile.")
+            if (!account && result !== "cancelled") await scope.refresh(true)
+          } catch (error) {
+            const message = error instanceof Error ? error.message : ""
+            const friendly = [
+              "Account transfer requires HTTPS or a local connection.",
+              "Could not save the backup. Choose a new file in a writable folder.",
+              "Could not open the backup. Check the file and passphrase.",
+              "The source account is already on this server.",
+              "OpenCode could not save the imported sign-in.",
+            ].find(text => message.endsWith(text))
+            setTransferStatus(friendly ?? (account ? "Could not export this account." : "Could not import the backup."))
+          } finally {
+            setTransferBusy(false)
+            if (current === scope && !popover.matches(":popover-open")) {
+              const button = trigger.querySelector("button")
+              button?.focus()
+              button?.click()
+            }
+          }
+        }
+
         return (
           <>
             <span ref={trigger} class="codex-usage-trigger">
@@ -204,27 +274,73 @@ export default Plugin.define({
               </ui.Button>
             </span>
             <section ref={popover} popover="auto" aria-label="Codex Usage" class="codex-usage" on:beforetoggle={onPopoverToggle}>
-              <h2>Codex Usage</h2>
+              <div class="codex-usage-row">
+                <h2>Codex Usage</h2>
+                <ui.Button variant="ghost" size="small" disabled={transferBusy()} onClick={() => void transferAccount()}>
+                  Import account
+                </ui.Button>
+              </div>
+              <Show when={transferStatus()}><p role="status">{transferStatus()}</p></Show>
               <For each={accounts}>
                 {account => {
                   const id = account.id
                   const weekly = () => weeklyWindow(account)
                   const short = () => shortWindow(account)
-                  const prompt = () => account.state === "authorizing" && prompts()[id]
+                  const prompt = () => account.state === "authorizing" ? prompts()[id] : undefined
+                  const devicePrompt = () => {
+                    const signIn = prompt()
+                    return signIn?.method === "device" ? signIn : undefined
+                  }
+                  const signingIn = () => pending()[id] === "sign-in"
                   return (
                     <div class="codex-usage-account">
                       <div class="codex-usage-row">
                         <h3>{account.label}</h3>
-                        <Show when={account.active}><small>Active</small></Show>
+                        <div class="codex-usage-account-actions">
+                          <Show when={account.active}><small>Active</small></Show>
+                          <Show when={account.state === "linked"}>
+                            <details class="codex-usage-account-menu">
+                              <summary aria-label={`Actions for ${account.label}`}>⋯</summary>
+                              <ui.Button variant="ghost" size="small" disabled={transferBusy()} onClick={event => {
+                                if (event.currentTarget instanceof HTMLElement) {
+                                  event.currentTarget.closest("details")?.removeAttribute("open")
+                                }
+                                void transferAccount({ ...account })
+                              }}>
+                                Export account with Codex profile
+                              </ui.Button>
+                            </details>
+                          </Show>
+                        </div>
                       </div>
                       <Show when={account.description}><small>{account.description}</small></Show>
-                      <Show when={["connect", "reconnect", "authorizing", "confirm"].includes(account.state)}>
-                        <ui.Button size="small" busy={pending()[id] === "sign-in"} onClick={() => void updateSignIn(account)}>
-                          {account.state === "confirm" ? "Confirm account"
-                            : account.state === "authorizing" ? "Show sign-in code" : "Connect Codex profile"}
-                        </ui.Button>
-                      </Show>
-                      <Show when={prompt()}>
+                       <Show when={account.state === "confirm"}>
+                         <ui.Button size="small" busy={signingIn()} onClick={() => void updateSignIn(account)}>
+                           Confirm account
+                         </ui.Button>
+                       </Show>
+                       <Show when={["connect", "reconnect", "authorizing"].includes(account.state)}>
+                         <div class="codex-usage-row">
+                           <ui.Button size="small" variant="contrast" disabled={signingIn()} onClick={() => void updateSignIn(account, "browser")}>
+                             {prompt()?.method === "browser" ? "Reopen browser sign-in" : "Sign in with browser"}
+                           </ui.Button>
+                           <Show when={!devicePrompt()}>
+                             <ui.Button size="small" variant="ghost" disabled={signingIn()} onClick={() => void updateSignIn(account, "device")}>
+                               {prompt()?.method === "browser" ? "Switch to device code" : "Use a device code"}
+                             </ui.Button>
+                           </Show>
+                         </div>
+                         <Show when={!devicePrompt()}>
+                           <small>Link your Codex profile. If your OpenCode server is remote, use a device code.</small>
+                         </Show>
+                       </Show>
+                       <Show when={signingIn() && account.state !== "confirm"}>
+                         <small role="status">Starting Codex sign-in…</small>
+                       </Show>
+                       <Show when={account.state === "authorizing" && !signingIn()}>
+                         <small role="status">Waiting for Codex sign-in to complete…</small>
+                       </Show>
+                       <Show when={devicePrompt()}>
                         {signIn => (
                           <div class="codex-usage-row">
                             <ui.Button size="small" variant="ghost" onClick={() => ctx.system.openExternal(signIn().url)}>

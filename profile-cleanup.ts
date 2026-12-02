@@ -4,10 +4,10 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import type { Plugin } from "@opencode/plugin"
 
-export const profilesDirectory = join(homedir(), ".local/share/opencode-codex-toolkit/profiles")
+export const profilesDirectory = join(process.env.HOME || homedir(), ".local/share/opencode-codex-toolkit/profiles")
 export const profileName = (id: string) => createHash("sha256").update(id).digest("hex")
 
-// Stop any Codex processes using a removed account, including pending device sign-ins.
+// Stop any Codex processes using a removed account, including pending sign-ins.
 export const profileUsers = new Map<string, Set<AbortController>>()
 
 export function watchProfileRemoval(ctx: Plugin.Context) {

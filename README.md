@@ -9,7 +9,7 @@ Add the package to your **global** `~/.config/opencode/opencode.json`. One entry
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["opencode-codex-toolkit@0.1.0"]
+  "plugins": ["opencode-codex-toolkit@0.2.0"]
 }
 ```
 
@@ -20,10 +20,19 @@ The plugin has been tested on Linux with OpenCode 2.4.3. For quota and image fea
 ## Link a Codex profile
 
 1. Save your ChatGPT sign-in under **Connect → OpenAI** in OpenCode.
-2. Click the quota badge in the session header, then **Connect Codex profile** next to the sign-in.
-3. Follow **Open device sign-in** and enter the displayed code. Back in OpenCode, verify that the email and workspace shown belong to the intended sign-in, then click **Confirm account**. Repeat for each sign-in you want to use for quotas or images.
+2. Click the quota badge in the session header, then choose **Sign in with browser** next to the sign-in. Finish signing in to ChatGPT in your browser. No code is needed when the browser can reach the Codex sign-in callback on the OpenCode server.
+3. If the server is remote or the browser can't reach the callback, choose **Use a device code** (or **Switch to device code** if browser sign-in is already in progress). Follow **Open device sign-in** and enter the displayed code.
+4. Back in OpenCode, verify the email and workspace, then click **Confirm account**. Repeat for each sign-in you want to use for quotas or images.
 
 Each sign-in gets a separate profile under `~/.local/share/opencode-codex-toolkit/profiles/` on the server. Removing a saved OpenAI credential from OpenCode also cleans up its plugin-managed profile and cooldown record.
+
+## Move a linked account
+
+1. In **Codex Usage**, open **⋯** next to a linked ChatGPT account and select **Export account with Codex profile**. Choose a passphrase of at least 12 characters and save the encrypted `.codex-account` file.
+2. On the destination, open **Codex Usage → Import account**, enter the same passphrase, and choose the backup. Import is available even if no accounts are saved.
+3. Verify the restored email and workspace, then select **Confirm account**. If Codex can't verify the restored login, sign in again using browser or device code. The destination’s existing active OpenAI account is not replaced.
+
+The file contains just that OpenCode sign-in and its Codex login, not sessions or quota history. Treat it as sensitive and keep the passphrase separate. Use it to move an account, not to keep the same copied login running on two servers; refreshing tokens on one may invalidate the other. Transfer requires HTTPS or a loopback connection, and supports ChatGPT token-sharing sign-ins with a file-backed Codex profile.
 
 ## Read the quota badge
 
@@ -65,7 +74,8 @@ Omit `model`: the linked profile selects its native image model. Without `path`,
 | --- | --- |
 | No badge | Open a **desktop session** and check that the package is listed in the global OpenCode config. The plugin has no terminal badge. |
 | **No saved ChatGPT accounts** | Save a ChatGPT sign-in under **Connect → OpenAI**. An API key does not count as a saved ChatGPT sign-in. |
-| Device sign-in fails | Verify that `codex --version` works in the OpenCode server’s environment. Select **Connect Codex profile** again if authorization expired, or **Show sign-in code** if it is still in progress. |
+| Browser sign-in doesn't return to Codex | If the browser and OpenCode server are on different machines, use a device code. If they are on the same machine, try **Reopen browser sign-in** or switch to a device code. |
+| Codex sign-in fails or expires | Verify that `codex --version` works in the OpenCode server’s environment, then retry either sign-in method. |
 | A quota window shows `N/A` | Check that the profile is confirmed. A missing window, percentage, or reset time means Codex did not report that value; it does not mean zero quota. |
 | Images stop working after a switch | Open the badge and check the newly active sign-in. Image generation needs that sign-in’s own confirmed profile, available included usage, and image access on its plan. |
 
