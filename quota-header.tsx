@@ -467,11 +467,11 @@ export default Plugin.define({
                         )}
                       </Show>
                        <Show when={!codexMissing()}>
-                         <Show when={weekly()} fallback={<small>Weekly limit unavailable</small>}>
-                           {window => <UsageWindow name="Weekly" window={window()} />}
-                         </Show>
                          <Show when={short()}>
                            {window => <UsageWindow name={`${windowDuration(window().minutes)} window`} window={window()} />}
+                         </Show>
+                         <Show when={weekly()} fallback={<small>Weekly limit unavailable</small>}>
+                           {window => <UsageWindow name="Weekly" window={window()} />}
                          </Show>
                          <div class="codex-usage-row codex-usage-credits">
                            <span>Reset credits: {account.resetCredits ?? "N/A"}</span>
