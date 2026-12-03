@@ -9,7 +9,7 @@ Add the package to your **global** `~/.config/opencode/opencode.json`. One entry
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["opencode-codex-toolkit@0.2.1"]
+  "plugins": ["opencode-codex-toolkit@0.2.2"]
 }
 ```
 
@@ -36,9 +36,9 @@ The file contains just that OpenCode sign-in and its Codex login, not sessions o
 
 ## Read the quota badge
 
-To change the active sign-in, open **⋯ → Switch to this account** on an inactive account. This selects the OpenAI account for future requests across sessions on the server. Switching does not require a linked Codex profile.
+To change the active sign-in, open **⋯ → Switch to this account** on an inactive account. OpenCode confirms the switch with a toast and uses the selected account for future requests across sessions on the server. Switching does not require a linked Codex profile.
 
-The header shows the active account’s weekly quota remaining when available. Click the badge to open **Codex Usage**, where you can see the active account and other saved accounts, usage bars for reported limits, reset countdowns and exact reset times, and when each reading was observed. The desktop checks every 30 seconds while the session is active; the server caches readings for up to five minutes.
+The header shows the active account name and the shortest quota window with a reading, such as **Codex · Personal · 5h 100%**. If no quota reading is available, it still shows the account name. Click the badge to open **Codex Usage**, where you can see the active account and other saved accounts, usage bars for reported limits, reset countdowns and exact reset times, and when each reading was observed. The desktop checks every 30 seconds while the session is active; the server caches readings for up to five minutes.
 
 If a linked account has reset credits, select **Use a reset credit**, check the account label, then choose **Use 1 credit** to redeem one. If the outcome is unclear, check the refreshed limits before trying again. Automatic rotation does not redeem credits.
 
