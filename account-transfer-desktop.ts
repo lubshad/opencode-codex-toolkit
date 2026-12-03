@@ -1,5 +1,6 @@
 import { BrowserWindow, dialog } from "electron"
-import { open, writeFile } from "node:fs/promises"
+import { randomUUID } from "node:crypto"
+import { open, rename, rm, writeFile } from "node:fs/promises"
 import { Schema } from "effect"
 import { Ipc } from "@opencode/plugin/gui"
 import type { MainContext } from "@opencode/plugin/gui/main"
@@ -53,15 +54,23 @@ export function setupAccountTransferDesktop(ctx: MainContext) {
       const window = BrowserWindow.fromId(caller.window)
       if (!window) return "cancelled"
       const server = client(serverID)
-      const file = await dialog.showSaveDialog(window, { title: "Export account with Codex profile", defaultPath: "codex-backup.codex-account", filters })
+      const file = await dialog.showSaveDialog(window, {
+        title: "Export account with Codex profile", defaultPath: "codex-backup.codex-account", filters,
+        properties: ["showOverwriteConfirmation"],
+      })
       if (file.canceled || !file.filePath) return "cancelled"
       caller.signal.throwIfAborted()
       const { bundle } = await server.rpc(quotaRpc).exportAccount({ id, passphrase }, { signal: caller.signal })
         .catch(() => { throw new Error("Could not export this linked ChatGPT account.") }) as { bundle: string }
+      const temporary = `${file.filePath}.${randomUUID()}.tmp`
       try {
-        await writeFile(file.filePath, bundle, { flag: "wx", mode: 0o600 })
+        await writeFile(temporary, bundle, { flag: "wx", mode: 0o600 })
+        caller.signal.throwIfAborted()
+        await rename(temporary, file.filePath)
       } catch {
         throw new Error("Could not save the backup. Choose a new file in a writable folder.")
+      } finally {
+        await rm(temporary, { force: true }).catch(() => {})
       }
       return "exported"
     },
@@ -85,16 +94,22 @@ export function setupAccountTransferDesktop(ctx: MainContext) {
       const existing = await quota.accounts({}, options)
         .catch(() => { throw new Error("Could not check accounts on the destination server.") }) as QuotaAccount[]
       if (existing.some(row => row.id === account.sourceID)) throw new Error("The source account is already on this server.")
-      // Leave the destination’s active account in place. OpenCode activates this one only if it has none.
       const credential = await server.credential.create({
         integrationID: "openai", label: account.label, value: account.credential, activate: false,
       }, options).catch(() => { throw new Error("OpenCode could not save the imported sign-in.") })
+      // Create may return an existing credential. Apply the exported name explicitly.
+      await server.credential.update({ credentialID: credential.id, label: account.label }, options)
+        .catch(() => { throw new Error("Sign-in imported, but its name could not be updated. Retry the import.") })
+      let restored = false
       try {
-        const { restored } = await quota.restoreProfile({ id: credential.id, bundle, passphrase }, options) as { restored: boolean }
-        return restored ? "imported" : "relink"
+        const profile = await quota.restoreProfile({ id: credential.id, bundle, passphrase }, options) as { restored: boolean }
+        restored = profile.restored
       } catch {
-        return "relink"
+        // Chat credentials and the Codex profile have independent sign-ins.
       }
+      await server.credential.activate({ credentialID: credential.id }, options)
+        .catch(() => { throw new Error("Sign-in imported, but could not be selected for chat. Select it from Codex Usage and try again.") })
+      return restored ? "imported" : "relink"
     },
   })
 }

@@ -15,7 +15,7 @@ Add the package to your **global** `~/.config/opencode/opencode.json`. One entry
 
 The plugin has been tested on Linux with OpenCode 2.4.3. For quota and image features, install the [Codex CLI](https://developers.openai.com/codex/cli/) on the **OpenCode server** and make sure `codex` is on the server process’s `PATH`. Account rotation only needs saved ChatGPT sign-ins.
 
-**Verify installation:** Open a session in OpenCode Desktop and click **Codex Usage** in the session header. Before you add any sign-ins, the popover should read **No saved ChatGPT accounts**.
+**Verify installation:** Open a session in OpenCode Desktop and click **Codex Usage** in the session header. If the server can't find the Codex CLI, the popover shows installation instructions. Once Codex is available, the popover reads **No saved ChatGPT accounts** until you add a sign-in.
 
 ## Link a Codex profile
 
@@ -30,7 +30,9 @@ Each sign-in gets a separate profile under `~/.local/share/opencode-codex-toolki
 
 1. In **Codex Usage**, open **⋯** next to a linked ChatGPT account and select **Export account with Codex profile**. Choose and confirm a passphrase of 6 to 256 characters and save the encrypted `.codex-account` file.
 2. On the destination, open **Codex Usage → Import account**, choose the backup, and enter its passphrase. Import is available even if no accounts are saved.
-3. Verify the restored email and workspace, then select **Confirm account**. If Codex can't verify the restored login, sign in again using browser or device code. The destination’s existing active OpenAI account is not replaced.
+3. Import applies the exported name and selects the imported OpenAI account for future chat requests across the destination server’s sessions. Verify the restored email and workspace, then select **Confirm account**. If Codex can't verify the restored login, sign in again using browser or device code.
+
+When exporting again, confirming replacement in the save dialog replaces the previous backup. Importing again explicitly applies the latest backup’s name and selects its credential; older saved credentials may remain in OpenCode. Backups contain a snapshot of sign-in tokens, not a new login. If chat reports **“Encountered invalidated oauth token for user”**, sign in to ChatGPT again through OpenCode on the destination. Linking the separate Codex profile does not repair the chat token.
 
 The file contains just that OpenCode sign-in and its Codex login, not sessions or quota history. Treat it as sensitive and keep the passphrase separate. Use it to move an account, not to keep the same copied login running on two servers; refreshing tokens on one may invalidate the other. Transfer requires HTTPS or a loopback connection, and supports ChatGPT token-sharing sign-ins with a file-backed Codex profile.
 
