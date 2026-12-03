@@ -16,8 +16,8 @@ function shortWindow(account: QuotaAccount) {
     .sort((a, b) => a.minutes - b.minutes)[0]
 }
 
-function shortWindowName(minutes: number) {
-  return `${minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`} window`
+function windowDuration(minutes: number) {
+  return minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`
 }
 
 function resetLabel(reset: number | null) {
@@ -80,10 +80,15 @@ export default Plugin.define({
         const [switching, setSwitching] = createSignal<string>()
         const [transferStatus, setTransferStatus] = createSignal("")
         const retryKeys = new Map<string, string>()
-        const weeklyRemaining = () => weeklyWindow(accounts.find(account => account.active))?.remaining
         const badge = () => {
-          const remaining = weeklyRemaining()
-          return remaining == null ? "Codex Usage" : `Codex · Weekly ${remaining}% remaining`
+          const account = accounts.find(account => account.active)
+          if (!account) return "Codex Usage"
+          const label = `Codex · ${account.label}`
+          const window = account.windows.filter(window => window.remaining != null)
+            .sort((a, b) => a.minutes - b.minutes)[0]
+          if (!window) return label
+          const name = window.minutes === 10080 ? "Weekly" : windowDuration(window.minutes)
+          return `${label} · ${name} ${window.remaining}%`
         }
 
         let current: { refresh(force?: boolean): Promise<void>; owner: NonNullable<ReturnType<typeof getOwner>> } | undefined
@@ -128,7 +133,7 @@ export default Plugin.define({
           const button = trigger.querySelector("button")
           if (button) {
             button.popoverTargetElement = popover
-            button.setAttribute("aria-label", "Show Codex usage")
+            createEffect(() => button.setAttribute("aria-label", `Show Codex usage: ${badge()}`))
           }
         })
 
@@ -154,6 +159,7 @@ export default Plugin.define({
         async function switchAccount(account: QuotaAccount) {
           const scope = current
           if (!scope || switching() || account.active) return
+          const label = account.label
           const revision = popoverRevision
           setSwitching(account.id)
           setFeedback(previous => ({ ...previous, [account.id]: undefined }))
@@ -163,10 +169,20 @@ export default Plugin.define({
             if (current === scope && revision === popoverRevision) {
               setFeedback(previous => ({ ...previous, [account.id]: "Could not switch accounts. Try again." }))
             }
+            return
           } finally {
             await scope.refresh(true)
             setSwitching(undefined)
           }
+          // An open native popover sits above the app's toast layer.
+          if (current === scope && revision === popoverRevision && popover.matches(":popover-open")) {
+            popover.hidePopover()
+          }
+          ctx.toast.show({
+            variant: "success",
+            title: ctx.t("settings.providers.account.switched.title", { provider: "OpenAI" }),
+            description: ctx.t("settings.providers.account.switched.description", { account: label }),
+          })
         }
 
         async function updateSignIn(account: QuotaAccount, method?: SignInMethod) {
@@ -438,7 +454,7 @@ export default Plugin.define({
                         {window => <UsageWindow name="Weekly" window={window()} />}
                       </Show>
                       <Show when={short()}>
-                        {window => <UsageWindow name={shortWindowName(window().minutes)} window={window()} />}
+                        {window => <UsageWindow name={`${windowDuration(window().minutes)} window`} window={window()} />}
                       </Show>
                       <div class="codex-usage-row codex-usage-credits">
                         <span>Reset credits: {account.resetCredits ?? "N/A"}</span>
