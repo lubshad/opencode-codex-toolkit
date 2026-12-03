@@ -9,7 +9,7 @@ Add the package to your **global** `~/.config/opencode/opencode.json`. One entry
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["opencode-codex-toolkit@0.2.2"]
+  "plugins": ["opencode-codex-toolkit@0.2.3"]
 }
 ```
 

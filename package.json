@@ -1,6 +1,6 @@
 {
   "name": "opencode-codex-toolkit",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Codex account rotation, quota display, and subscription-backed image generation for OpenCode.",
   "type": "module",
   "repository": {
