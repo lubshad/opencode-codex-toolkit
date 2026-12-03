@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
 import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
@@ -6,6 +6,14 @@ import type { ResetWindow, SignInMethod, SignInPrompt } from "./quota-rpc"
 import { profilesDirectory, profileName, profileUsers } from "./profile-cleanup"
 
 export type ProfileReading = { identity: string; description: string; windows: ResetWindow[]; unavailable: boolean; resetCredits: number | null }
+
+export function isCodexAvailable() {
+  return new Promise<boolean>(resolve => {
+    execFile("codex", ["--version"], { timeout: 3000, windowsHide: true }, error => {
+      resolve(error?.code !== "ENOENT")
+    })
+  })
+}
 
 export async function withProfile<T>(credentialID: string, timeoutMs: number, run: (server: {
   call(method: string, params: object): Promise<any>

@@ -2,7 +2,7 @@ import type { Plugin } from "@opencode/plugin"
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { decryptTransfer, encryptTransfer, transferCredential } from "./account-transfer"
-import { consumeResetCredit, loginProfile, readProfile } from "./codex-quota"
+import { consumeResetCredit, isCodexAvailable, loginProfile, readProfile } from "./codex-quota"
 import { profileName, profilesDirectory } from "./profile-cleanup"
 import { quotaRpc, type QuotaAccount, type SignInMethod, type SignInPrompt } from "./quota-rpc"
 
@@ -50,26 +50,36 @@ export async function setupQuotaStatus(ctx: Plugin.Context) {
     if (!saved) throw new Error("Unknown OpenAI credential")
     return { label: saved.label, value: transferCredential(await ctx.integration.connection.resolve(saved)) }
   }
+  async function quotaAccounts(available: Awaited<ReturnType<typeof accounts>>, activeID: string | undefined, codexAvailable: boolean) {
+    return Promise.all(available.map(async account => {
+      const id = account.id
+      const row: QuotaAccount = { id, label: account.label, active: activeID === id,
+        windows: [], state: "connect", description: "", identity: "", resetCredits: null }
+      if (!codexAvailable) return { ...row, state: "unavailable" }
+      const link = await ctx.storage.get(`profile/${id}`)
+      if (attempts.has(id)) return { ...row, state: "authorizing" }
+      if (loginErrors.has(id)) return { ...row, state: "reconnect", description: "Sign-in expired or failed." }
+      if (!link) return row
+      try {
+        const profile = await reading(id)
+        if (!profile) return { ...row, state: "reconnect" }
+        row.description = profile.description
+        row.identity = profile.identity
+        if (profile.identity !== link) return { ...row, state: "confirm" }
+        return { ...row, windows: profile.windows, resetCredits: profile.resetCredits, state: profile.unavailable ? "unavailable" : "linked" }
+      } catch { return { ...row, state: "unavailable" } }
+    }))
+  }
   await ctx.rpc.register(quotaRpc, {
     accounts: async () => {
       const [available, active] = await Promise.all([accounts(), ctx.integration.connection.active("openai")])
-      return Promise.all(available.map(async account => {
-        const id = account.id
-        const row: QuotaAccount = { id, label: account.label, active: active?.type === "credential" && active.id === id,
-          windows: [], state: "connect", description: "", identity: "", resetCredits: null }
-        const link = await ctx.storage.get(`profile/${id}`)
-        if (attempts.has(id)) return { ...row, state: "authorizing" }
-        if (loginErrors.has(id)) return { ...row, state: "reconnect", description: "Sign-in expired or failed." }
-        if (!link) return row
-        try {
-          const profile = await reading(id)
-          if (!profile) return { ...row, state: "reconnect" }
-          row.description = profile.description
-          row.identity = profile.identity
-          if (profile.identity !== link) return { ...row, state: "confirm" }
-          return { ...row, windows: profile.windows, resetCredits: profile.resetCredits, state: profile.unavailable ? "unavailable" : "linked" }
-        } catch { return { ...row, state: "unavailable" } }
-      }))
+      return quotaAccounts(available, active?.type === "credential" ? active.id : undefined, true)
+    },
+    status: async () => {
+      const [available, active, codexAvailable] = await Promise.all([
+        accounts(), ctx.integration.connection.active("openai"), isCodexAvailable(),
+      ])
+      return { codexAvailable, accounts: await quotaAccounts(available, active?.type === "credential" ? active.id : undefined, codexAvailable) }
     },
     switchAccount: async input => {
       const id = await credential(input)

@@ -16,43 +16,53 @@ export type QuotaAccount = {
   resetCredits: number | null
 }
 
+export type QuotaStatus = { codexAvailable: boolean; accounts: QuotaAccount[] }
+
 export type SignInMethod = "browser" | "device"
 export type SignInPrompt =
   | { method: "browser"; url: string }
   | { method: "device"; url: string; code: string }
 
 const bundle = { type: "string", maxLength: transferLimit } as const
+const quotaAccounts = {
+  type: "array",
+  items: {
+    type: "object",
+    required: ["id", "label", "active", "windows", "state", "description", "identity"],
+    properties: {
+      label: { type: "string" },
+      id: { type: "string" }, state: { type: "string" },
+      description: { type: "string" }, identity: { type: "string" },
+      active: { type: "boolean" },
+      resetCredits: { anyOf: [{ type: "integer", minimum: 0 }, { type: "null" }] },
+      windows: {
+        type: "array",
+        items: {
+          type: "object",
+          required: ["minutes", "remaining", "reset", "observed", "source"],
+          properties: {
+            minutes: { type: "number" }, reset: { anyOf: [{ type: "number" }, { type: "null" }] },
+            observed: { type: "number" }, source: { type: "string" },
+            remaining: { anyOf: [{ type: "number" }, { type: "null" }] },
+          },
+        },
+      },
+    },
+  },
+} as const
 
 export const quotaRpc = Rpc.define({
   id: "opencode-codex-toolkit.quota",
   methods: {
     accounts: {
       input: { type: "object", additionalProperties: false },
+      output: quotaAccounts,
+    },
+    status: {
+      input: { type: "object", additionalProperties: false },
       output: {
-        type: "array",
-        items: {
-          type: "object",
-          required: ["id", "label", "active", "windows", "state", "description", "identity"],
-          properties: {
-            label: { type: "string" },
-            id: { type: "string" }, state: { type: "string" },
-            description: { type: "string" }, identity: { type: "string" },
-            active: { type: "boolean" },
-            resetCredits: { anyOf: [{ type: "integer", minimum: 0 }, { type: "null" }] },
-            windows: {
-              type: "array",
-              items: {
-                type: "object",
-                required: ["minutes", "remaining", "reset", "observed", "source"],
-                properties: {
-                  minutes: { type: "number" }, reset: { anyOf: [{ type: "number" }, { type: "null" }] },
-                  observed: { type: "number" }, source: { type: "string" },
-                  remaining: { anyOf: [{ type: "number" }, { type: "null" }] },
-                },
-              },
-            },
-          },
-        },
+        type: "object", required: ["codexAvailable", "accounts"], additionalProperties: false,
+        properties: { codexAvailable: { type: "boolean" }, accounts: quotaAccounts },
       },
     },
     switchAccount: {

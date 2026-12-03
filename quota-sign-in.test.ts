@@ -3,7 +3,7 @@ import { mkdtemp, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import type { QuotaAccount, SignInMethod, SignInPrompt } from "./quota-rpc"
+import type { QuotaAccount, QuotaStatus, SignInMethod, SignInPrompt } from "./quota-rpc"
 
 test("links a profile, exports an encrypted backup, and requires confirmation again on restore", async () => {
   const home = await mkdtemp(join(tmpdir(), "codex-toolkit-test-"))
@@ -14,6 +14,10 @@ test("links a profile, exports an encrypted backup, and requires confirmation ag
   process.env.PATH = `${home}:${originalPath}`
   try {
     await writeFile(join(home, "codex"), `#!/usr/bin/env node
+if (process.argv[2] === "--version") {
+  console.log("codex test")
+  process.exit(0)
+}
 const { createInterface } = require("node:readline")
 const fs = require("node:fs")
 const reply = (message) => console.log(JSON.stringify(message))
@@ -50,12 +54,13 @@ createInterface({ input: process.stdin }).on("line", line => {
     const storage = new Map<string, string>()
     const id = "test"
     const account = { id, label: "Test", type: "credential", method: "oauth" }
-    const accounts = [account]
+    const accounts: (typeof account)[] = []
     let active = account
     const value = { type: "oauth", methodID: "chatgpt-token-sharing", access: "test-openai-access", refresh: "test-openai-refresh", expires: 0 }
     const credentials = new Map([[id, value]])
     let handlers!: {
       accounts(input: object): Promise<QuotaAccount[]>
+      status(input: object): Promise<QuotaStatus>
       switchAccount(input: { id: string }): Promise<object>
       connect(input: { id: string; method?: SignInMethod }): Promise<SignInPrompt>
       confirm(input: { id: string; identity: string }): Promise<object>
@@ -71,6 +76,18 @@ createInterface({ input: process.stdin }).on("line", line => {
       storage: { get: async (key: string) => storage.get(key), set: async (key: string, value: string) => { storage.set(key, value) } },
       rpc: { register: async (_contract: unknown, registered: typeof handlers) => { handlers = registered } },
     } as unknown as Parameters<typeof setupQuotaStatus>[0])
+
+    process.env.PATH = join(home, "missing-bin")
+    assert.deepEqual(await handlers.status({}), { codexAvailable: false, accounts: [] })
+    accounts.push(account)
+    const missing = await handlers.status({})
+    assert.equal(missing.codexAvailable, false)
+    assert.equal(missing.accounts[0]?.state, "unavailable")
+    assert.equal(missing.accounts[0]?.active, true)
+    process.env.PATH = `${home}:${originalPath}`
+    const installed = await handlers.status({})
+    assert.equal(installed.codexAvailable, true)
+    assert.equal(installed.accounts[0]?.state, "connect")
 
     const browser = { method: "browser", url: "https://auth.openai.com/browser" }
     assert.deepEqual(await handlers.connect({ id }), browser)
@@ -94,7 +111,10 @@ createInterface({ input: process.stdin }).on("line", line => {
 
     await assert.rejects(handlers.exportAccount({ id, passphrase: "12345" }))
     const passphrase = "123456"
+    account.label = "Renamed before export"
     const { bundle } = await handlers.exportAccount({ id, passphrase })
+    const { decryptTransfer } = await import("./account-transfer")
+    assert.equal((await decryptTransfer(bundle, passphrase)).label, "Renamed before export")
     assert.ok(!bundle.includes("test-openai-access") && !bundle.includes("test-codex-access"))
     assert.deepEqual(await handlers.restoreProfile({ id, passphrase, bundle }), { restored: false })
 

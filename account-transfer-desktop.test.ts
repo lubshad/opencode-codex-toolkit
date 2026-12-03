@@ -1,0 +1,97 @@
+import assert from "node:assert/strict"
+import { mock, test } from "bun:test"
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { encryptTransfer } from "./account-transfer"
+
+let handlers: any
+let client: any
+let savePath: string
+mock.module("electron", () => ({
+  BrowserWindow: { fromId: () => ({}) },
+  dialog: { showSaveDialog: async () => ({ canceled: false, filePath: savePath }) },
+}))
+mock.module("@opencode/client", () => ({ OpenCode: { make: () => client } }))
+const { setupAccountTransferDesktop } = await import("./account-transfer-desktop")
+setupAccountTransferDesktop({
+  serverEndpoints: { get: () => ({ url: "http://localhost:1234" }) },
+  provide: (_contract: unknown, registered: unknown) => { handlers = registered },
+} as unknown as Parameters<typeof setupAccountTransferDesktop>[0])
+
+const caller = { window: 1, signal: new AbortController().signal }
+const backup = {
+  label: "Renamed account", sourceID: "source", identity: "test@example.com",
+  credential: { type: "oauth", methodID: "chatgpt-token-sharing", access: "test-access", refresh: "test-refresh", expires: 0 },
+  codex: { tokens: { id_token: "test-id", access_token: "test-access", refresh_token: "test-refresh" } },
+}
+
+test("repeat import applies the new name and selects the imported credential for chat", async () => {
+  for (const reuse of [false, true]) {
+    const rows = [{ id: "previous", label: "Old name" }]
+    let active = "previous"
+    const calls: string[] = []
+    client = {
+      rpc: () => ({
+        accounts: async () => rows,
+        restoreProfile: async () => { calls.push("restore"); return { restored: true } },
+      }),
+      credential: {
+        create: async (input: any) => {
+          assert.deepEqual(input.value, backup.credential)
+          calls.push("create")
+          if (reuse) return rows[0]
+          const row = { id: "new", label: input.label }
+          rows.push(row)
+          return row
+        },
+        update: async ({ credentialID, label }: any) => {
+          calls.push("rename")
+          rows.find(row => row.id === credentialID)!.label = label
+        },
+        activate: async ({ credentialID }: any) => { calls.push("activate"); active = credentialID },
+      },
+    }
+    const bundle = await encryptTransfer(backup, "123456")
+    assert.equal(await handlers.import({ serverID: "server", passphrase: "123456", bundle }, caller), "imported")
+    assert.equal(active, reuse ? "previous" : "new")
+    assert.equal(rows.find(row => row.id === active)?.label, backup.label)
+    assert.deepEqual(calls, ["create", "rename", "restore", "activate"])
+  }
+})
+
+test("export replaces the chosen backup after save-dialog confirmation", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "codex-export-test-"))
+  try {
+    savePath = join(directory, "backup.codex-account")
+    await writeFile(savePath, "old backup")
+    client = { rpc: () => ({ exportAccount: async () => ({ bundle: "new encrypted backup" }) }) }
+    assert.equal(await handlers.export({ serverID: "server", id: "source", passphrase: "123456" }, caller), "exported")
+    assert.equal(await readFile(savePath, "utf8"), "new encrypted backup")
+    assert.deepEqual(await readdir(directory), ["backup.codex-account"])
+    if (process.platform !== "win32") assert.equal((await stat(savePath)).mode & 0o777, 0o600)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test("profile restore failure still selects chat credentials; activation failure is reported", async () => {
+  let selected = false
+  client = {
+    rpc: () => ({
+      accounts: async () => [],
+      restoreProfile: async () => { throw new Error("Profile unavailable") },
+    }),
+    credential: {
+      create: async () => ({ id: "imported" }),
+      update: async () => {},
+      activate: async () => { selected = true },
+    },
+  }
+  const bundle = await encryptTransfer(backup, "123456")
+  const input = { serverID: "server", passphrase: "123456", bundle }
+  assert.equal(await handlers.import(input, caller), "relink")
+  assert.equal(selected, true)
+  client.credential.activate = async () => { throw new Error("Activation failed") }
+  await assert.rejects(handlers.import(input, caller), /could not be selected for chat/)
+})
