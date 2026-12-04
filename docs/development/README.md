@@ -1,0 +1,48 @@
+# OpenCode Codex Toolkit developer README
+
+Build and test the OpenCode V2 plugin from this repository. The [root README](../../README.md) is also shipped to npm; it is the source of truth for installation, supported features, and user workflows.
+
+## Build and test
+
+Install Node.js, npm, and Bun. The [release action](../../.github/actions/package/action.yml) pins the CI versions (Node.js 24 and Bun 1.4.5).
+
+```sh
+npm ci
+bun --conditions=browser test
+npm pack --dry-run
+```
+
+- `--conditions=browser` selects Solid's reactive browser build, which the sign-in polling test needs.
+- `npm pack --dry-run` runs `prepack` to build both bundles. Confirm the file list contains `README.md`, `package.json`, `dist/index.js`, and `dist/gui-experimental.cjs`.
+- For iterative builds without packing, use `npm run build`, `npm run build:server`, or `npm run build:gui`.
+
+## Try a local build in OpenCode
+
+After `npm run build`, replace the npm entry in your global OpenCode config's `plugins` array with the **absolute path to the checkout directory**, not an individual source or bundle file:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["/absolute/path/to/opencode-codex-toolkit"]
+}
+```
+
+The directory's `package.json` resolves both parts. Open a Desktop session and verify **Codex Usage** appears. When testing account changes, use sign-ins you control on a test server: switching changes the active account on the whole server, importing can change that selection, and reset redemption consumes a real credit. Use the unit tests for cap handling and reset-related checks rather than exhausting real quota or redeeming a real credit.
+
+## Source map
+
+| Change or investigate | Start here |
+| --- | --- |
+| Server registration and shutdown | [`index.ts`](../../index.ts) wires quota, rotation, image jobs, and legacy state cleanup together. |
+| Desktop badge, sign-in, migration, account menu, and quota refresh | [`quota-header.tsx`](../../quota-header.tsx) renders the session header and handles OAuth and credential events; [`quota-refresh.ts`](../../quota-refresh.ts) polls only during pending sign-in. |
+| Quota semantics, reset credits, and browser credential checks | [`quota-status.ts`](../../quota-status.ts) resolves saved credentials and caches readings; [`legacy-codex.ts`](../../legacy-codex.ts) verifies workspace identity and calls Codex usage, credit, and image endpoints. |
+| Desktop/server contract | [`quota-rpc.ts`](../../quota-rpc.ts) defines `accounts`, `status`, `switchAccount`, `redeem`, and `exportAccount`. It is internal to the plugin; the package does not export a standalone RPC subpath. |
+| Native single-account transfer | [`account-transfer-desktop.ts`](../../account-transfer-desktop.ts) owns Desktop main-process file dialogs and credential import; [`account-transfer.ts`](../../account-transfer.ts) validates the native JSON format. Keep credential bundles out of renderer state and logs. |
+| Subscription-cap retry | [`account-rotation.ts`](../../account-rotation.ts) detects early HTTP, stream, and WebSocket caps, ranks available credentials, persists cooldowns, and asks OpenCode to retry. |
+| Image tool, permissions, and background jobs | [`image-generation.ts`](../../image-generation.ts) handles the tool schema, file and URL inputs, permission checks, output files, and session notifications. [`legacy-codex.ts`](../../legacy-codex.ts) performs the included-usage check before calling the image endpoint. |
+| Old linked-profile and cooldown cleanup | [`profile-cleanup.ts`](../../profile-cleanup.ts) removes orphaned legacy profile directories and storage keys at startup and on OpenAI credential updates. This is migration cleanup, not a second login store. |
+| Package exports and GUI build | [`package.json`](../../package.json) defines the two entry points and the publish allowlist. [`vite.config.ts`](../../vite.config.ts) builds from `quota-header.tsx`. The tracked root `gui-experimental.cjs` is not the manifest's GUI export; verify `dist/gui-experimental.cjs`. |
+
+## Release
+
+See [Publishing to npm](../../RELEASING.md) for the branch, version bump, CI, and trusted publishing process. A dry run inspects the package without publishing it. Release CI also checks that the version is not already on npm.

@@ -1,0 +1,12 @@
+# OpenCode Codex Toolkit
+
+> `opencode-codex-toolkit` is an npm-distributed OpenCode V2 plugin for saved ChatGPT Codex browser sign-ins. It provides Desktop quota and account controls, server-side retry on recognized subscription caps, and a background tool for subscription-backed image generation and editing.
+
+Use the feature guide for installation, supported sign-in methods, account transfer, reset credits, rotation, and `generate_image` inputs. The plugin uses OpenCode credentials; it is not a standalone CLI, general-purpose OpenAI SDK, or separate Codex CLI sign-in manager.
+
+## Documentation
+
+- [Install and use the toolkit](https://github.com/lubshad/opencode-codex-toolkit/blob/main/README.md): Feature inventory, npm configuration, account workflows, image tool behavior, and troubleshooting.
+- [Develop and test the plugin](https://github.com/lubshad/opencode-codex-toolkit/blob/main/docs/development/README.md): Build commands, local OpenCode testing, and a source map for every major feature.
+- [npm package](https://www.npmjs.com/package/opencode-codex-toolkit): Published versions and package README.
+- [Publish a release](https://github.com/lubshad/opencode-codex-toolkit/blob/main/RELEASING.md): Branch workflow, package verification, and npm trusted publishing.

@@ -1,7 +1,17 @@
 {
   "name": "opencode-codex-toolkit",
-  "version": "0.4.2",
-  "description": "Codex account rotation, quota display, and subscription-backed image generation for OpenCode.",
+  "version": "0.4.3",
+  "description": "OpenCode V2 plugin for ChatGPT Codex quota, account switching and transfer, subscription-cap retries, and image generation.",
+  "homepage": "https://github.com/lubshad/opencode-codex-toolkit#readme",
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "openai",
+    "chatgpt",
+    "codex",
+    "quota",
+    "image-generation"
+  ],
   "type": "module",
   "repository": {
     "type": "git",
