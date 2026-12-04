@@ -15,7 +15,7 @@ Add the package to your **global** `~/.config/opencode/opencode.json`. One entry
 
 ## Add or migrate an account
 
-Open **Codex Usage → Add account** in a desktop session. Complete **Codex browser (legacy)** sign-in and check the email, workspace ID and usage in the popover. When the server is remote and the browser cannot reach its localhost callback, paste the full callback URL in the popover. Cancel leaves existing sign-ins saved.
+Open **Codex Usage → Add account** in a desktop session and finish signing in through the browser. If the browser cannot reach localhost, return to the **Connect › OpenAI** dialog, expand **Signing in from another device?**, and submit the full redirect URL. After **Account added** appears, check the email, plan and usage in the popover. Closing the dialog cancels a pending attempt and leaves existing sign-ins saved.
 
 The same OpenCode credential is used for chat, quota, reset credits and image generation. No Codex CLI, second login or linked profile is required. Existing Codex browser credentials work immediately. Older token-sharing and device-code credentials show **Reconnect** and are excluded from automatic rotation.
 
@@ -59,7 +59,7 @@ Omit `model`: the plugin uses `gpt-image-2` with the active browser credential. 
 | --- | --- |
 | No badge | Open a **desktop session** and check that the package is listed in the global OpenCode config. The plugin has no terminal badge. |
 | **No saved ChatGPT accounts** | Choose **Add account** in the popover. |
-| Browser callback cannot reach the server | Paste the callback URL in the popover before the sign-in expires. |
+| Browser callback cannot reach the server | In the sign-in dialog, expand **Signing in from another device?** and submit the redirect URL before the sign-in expires. |
 | Account shows **Reconnect** | Sign in with Codex browser (legacy). Other methods cannot supply all plugin features. |
 | Image generation unavailable | Check the active account’s included quota, credit settings and image entitlement. |
 

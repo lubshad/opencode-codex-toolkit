@@ -50,6 +50,7 @@ export async function readUsage(login: LegacyLogin, signal?: AbortSignal) {
   }
   const count = data.rate_limit_reset_credits?.available_count
   return { identity: JSON.stringify([data.email.toLowerCase(), data.account_id]),
+    summary: [data.email, data.plan_type].filter(Boolean).join(" · "),
     description: [data.email, data.plan_type, data.account_id].filter(Boolean).join(" · "), windows,
     resetCredits: Number.isSafeInteger(count) && count >= 0 ? count as number : null,
     included: data.rate_limit?.allowed === true && data.rate_limit.limit_reached === false &&

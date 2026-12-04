@@ -12,7 +12,7 @@ export type ResetWindow = {
 
 export type QuotaAccount = {
   id: string; label: string; active: boolean; windows: ResetWindow[]
-  state: string; description: string; identity: string
+  state: string; description: string; summary?: string; identity: string
   replacementID?: string
   resetCredits: number | null
 }
@@ -28,7 +28,7 @@ const quotaAccounts = {
     properties: {
       label: { type: "string" },
       id: { type: "string" }, state: { type: "string" },
-      description: { type: "string" }, identity: { type: "string" },
+      description: { type: "string" }, summary: { type: "string" }, identity: { type: "string" },
       active: { type: "boolean" },
       replacementID: { type: "string" },
       resetCredits: { anyOf: [{ type: "integer", minimum: 0 }, { type: "null" }] },
