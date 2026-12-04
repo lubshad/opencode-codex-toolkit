@@ -1,41 +1,67 @@
-# opencode-codex-toolkit
+# OpenCode Codex Toolkit
 
-An OpenCode V2 plugin that retries capped OpenAI requests with another saved ChatGPT sign-in, shows Codex quota in the desktop session header, and generates images using the active sign-in’s included Codex usage.
+`opencode-codex-toolkit` is an **OpenCode V2 plugin** for saved ChatGPT Codex browser sign-ins. It shows quota in OpenCode Desktop, switches eligible accounts when a Codex request hits a subscription cap, and adds a tool to generate or edit images using included Codex usage.
 
-## Installation
+[npm package](https://www.npmjs.com/package/opencode-codex-toolkit) · [Developer README](https://github.com/lubshad/opencode-codex-toolkit/blob/main/docs/development/README.md) · [AI discovery index](https://github.com/lubshad/opencode-codex-toolkit/blob/main/llms.txt)
 
-Add the package to your **global** `~/.config/opencode/opencode.json`. One entry loads both the server plugin and the desktop badge. Merge it into your existing `plugins` array; if you already use a local checkout, replace that entry.
+## Install from npm
+
+Use OpenCode V2 with the [server and Desktop plugin APIs](https://opencode.ai/docs/build/plugins). Add `opencode-codex-toolkit` to `plugins` in your **global** `~/.config/opencode/opencode.json` (or `opencode.jsonc`). Merge it into the existing array, replacing any entry for a local checkout of the same plugin.
 
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["opencode-codex-toolkit@0.4.2"]
+  "plugins": ["opencode-codex-toolkit"]
 }
 ```
 
+OpenCode resolves the package from npm. To pin a release, use a package specifier such as `opencode-codex-toolkit@0.4.2`. One entry loads the server and Desktop components; you do not need to run `npm install` in your project or install Bun or the Codex CLI.
+
+Open a session in **OpenCode Desktop**, select the **Codex Usage** badge, and choose **Add account** if you do not already have a compatible sign-in. Use **Codex browser (legacy)** (`chatgpt-browser`), not an OpenAI API key, device-code sign-in, or token-sharing sign-in.
+
+## Features
+
+| Feature | Where to use it | What it does |
+| --- | --- | --- |
+| [Quota badge and account switching](#read-quota-and-switch-accounts) | Desktop session header | Shows the active sign-in, short and weekly quota windows when available, reset times, and reset-credit availability. Select another saved browser sign-in for the server. |
+| [Browser sign-in and migration](#add-or-migrate-an-account) | **Codex Usage → Add account** or **Reconnect** | Adds a native OpenCode browser credential, supports a manual redirect for remote sign-in, and verifies a replacement before retiring an older credential. |
+| [Manual quota reset](#redeem-a-reset-credit) | **Use a reset credit** | Redeems one available reset credit for the selected account after confirmation. |
+| [Account export and import](#move-a-saved-sign-in) | **⋯ → Export account** or **Import account** | Transfers a single saved ChatGPT sign-in as native OpenCode JSON. |
+| [Automatic account rotation](#when-an-account-hits-a-cap) | OpenCode server | Retries supported Codex chat requests with another eligible account if a recognized subscription cap is returned before output begins. |
+| [Image generation and editing](#generate-or-edit-an-image) | `generate_image` session tool | Generates one image or edits using references in a background job. Reports the saved file path back to the session. |
+
+The badge and its account controls require Desktop. Rotation and `generate_image` run on the OpenCode server and can also work in terminal sessions once a compatible credential is saved there. There is no TUI badge. For a remote Desktop session, the server-side plugin and saved credentials must be on the connected OpenCode server.
+
 ## Add or migrate an account
 
-Open **Codex Usage → Add account** in a desktop session and finish signing in through the browser. If the browser cannot reach localhost, return to the **Connect › OpenAI** dialog, expand **Signing in from another device?**, and submit the full redirect URL. After **Account added** appears, check the email, plan and usage in the popover. Closing the dialog cancels a pending attempt and leaves existing sign-ins saved.
+1. Open **Codex Usage → Add account** and finish signing in through the browser. If the browser cannot reach the machine running OpenCode, expand **Signing in from another device?** in the **Connect › OpenAI** dialog and submit the full redirect URL there.
+2. After **Account added** appears, check the email, plan, and usage in the popover. Closing the dialog cancels a pending attempt without removing saved sign-ins.
 
-The same OpenCode credential is used for chat, quota, reset credits and image generation. No Codex CLI, second login or linked profile is required. Existing Codex browser credentials work immediately. Older token-sharing and device-code credentials show **Reconnect** and are excluded from automatic rotation.
+Chat, quota, reset credits, and images use the same OpenCode credential. An existing Codex browser sign-in needs no second login or linked profile. Older token-sharing and device-code credentials show **Reconnect** and are excluded from automatic rotation.
 
-To migrate an older account, select **Reconnect** on its row and sign in to the intended workspace. The native OAuth flow may select the signed-in account. Once a single verified browser account matches the old identity, choose **Verify and replace old sign-in**. Check the email and workspace in the confirmation before removing the older credential. If they do not match, the old credential stays saved. When there is no known identity to compare, manage the old sign-in manually in OpenCode after verification.
+To migrate, choose **Reconnect** on the old account and sign in to the intended workspace. The browser may use the account that is already signed in. **Verify and replace old sign-in** appears only when exactly one verified browser credential matches the known identity. Check the email and workspace in the confirmation before replacing the old sign-in. If there is no verified match, the old sign-in stays saved; if there is no known identity to compare, manage it in OpenCode after verifying the new sign-in yourself.
 
-## Read and switch accounts
+## Read quota and switch accounts
 
-The badge shows the active sign-in and its shortest reported window. The popover shows remaining usage, reset times and available reset credits. Usage is read from the Codex usage endpoint and cached for five minutes. A missing window is not an exhausted window. Choose **⋯ → Switch to this account** to change the active sign-in across sessions on this server.
+The badge shows the active sign-in and its shortest window with a known remaining percentage. The popover shows remaining usage, reset times, when the usage was observed, and available reset credits. Usage readings are cached for five minutes, so a UI refresh may show the same reading. The popover refreshes when opened or when OpenCode switches accounts; after a successful OpenAI run in the active session, the plugin refreshes the active account. An unavailable window is not the same as a window at 0%.
 
-To redeem a reset credit, choose **Use a reset credit** and confirm the account. If the outcome is unclear, check the refreshed limits before trying again. Automatic rotation never redeems credits.
+Choose **⋯ → Switch to this account** on a ready, inactive browser sign-in. This changes the active OpenAI credential across sessions on that server, not just in the current session.
+
+## Redeem a reset credit
+
+When a verified account has an available credit, choose **Use a reset credit** and confirm the account. The plugin refreshes the reading after the attempt. If the outcome is unclear, check the refreshed limits before trying again. Automatic rotation never redeems credits.
 
 ## Move a saved sign-in
 
-Choose **⋯ → Export account** on the account you want to move. The JSON file contains only that sign-in and works with `opencode auth import <file>`. On the destination you can also choose **Import account** and select a native OpenCode JSON export containing one ChatGPT account. Browser imports select the imported sign-in for chat. Older encrypted `.codex-account` files are no longer supported; export the account again from its source. Transfer requires HTTPS or loopback. The file contains live tokens: refreshing the same copied login on two servers can invalidate it.
+Choose **⋯ → Export account** on a ready account to save a single-sign-in JSON file locally on your Desktop machine. On the destination, choose **Import account** or use native `opencode auth import <file>` with the exported file. The Desktop importer accepts an OpenCode JSON export containing exactly one ChatGPT account. It activates an imported browser sign-in for chat; an older supported sign-in is saved for reconnection rather than activated. Encrypted `.codex-account` files from older releases are no longer supported; export again from the source.
+
+Desktop transfer requires an HTTPS or loopback connection to the OpenCode server. **The JSON is not encrypted and contains live access and refresh tokens.** Keep it private and out of repositories, logs, and chats. Refreshing the same copied sign-in on two servers can invalidate it.
 
 ## When an account hits a cap
 
-On the Codex Responses endpoint the plugin checks HTTP errors, the start of streamed responses, and early WebSocket frames for recognized subscription usage caps. It activates another eligible browser sign-in and lets OpenCode rebuild the request with the new workspace headers. It does not replay after output or tool work begins. Generic HTTP 429s do not trigger a switch.
+On the Codex Responses endpoint, the plugin checks HTTP errors, the start of streamed responses, and early WebSocket frames for recognized subscription usage caps. It activates another eligible browser sign-in and lets OpenCode rebuild the request with the new workspace headers. It does not replay once output or tool work begins. A generic HTTP 429 without a recognized Codex cap does not trigger a switch.
 
-Rotation skips known exhausted accounts and uses cooldowns until the reported reset, or five minutes if none was supplied. Among accounts with at least 10% headroom in every known window it favors the limiting window that resets soonest. Unknown quota comes before low headroom. If no eligible account remains, the error includes the earliest known reset.
+Rotation skips accounts with a known exhausted window and cools down a capped account until the reported reset (or five minutes if no reset was supplied). It prefers accounts with at least 10% remaining in every window whose percentage is known, favoring the earliest reset of their most depleted window. Accounts with no known percentages rank ahead of those with known low headroom. If there is no eligible account, the error includes the earliest reported reset when one is known.
 
 ## Generate or edit an image
 
@@ -43,15 +69,16 @@ With a Codex browser sign-in active, ask in a session:
 
 > Generate a watercolor image of a lighthouse at dusk and save it to `art/lighthouse.png`.
 
-The `generate_image` tool starts a background job. Wait for the session message containing **Saved image:** and the final path, or an error. There is no need to poll or resubmit.
+For an edit, ask for the changes and provide a reference path or URL. `generate_image` is available to OpenCode agents, including in Code Mode. It starts one background job per call. Wait for the session message containing **Saved image:** and the final path, or an error. Do not poll or resubmit while the job is running.
 
 | Input | Behavior |
 | --- | --- |
 | `prompt` | Required. Describe the image or the edit to make. |
-| `images` | Optional. Supply 1–8 reference images as server-local paths or HTTP(S) URLs. PNG, JPEG, WebP and GIF are supported, up to 20 MiB each. |
+| `images` | Optional. Supply 1–8 reference images as server-local paths or HTTP(S) URLs. Relative paths resolve from the session directory. PNG, JPEG, WebP, and GIF are supported, up to 20 MiB each. |
 | `path` | Optional. Relative paths resolve from the session directory; absolute paths are also accepted. The final extension follows the actual image format. An existing file at the final path is replaced. |
+| `model` | Omit. The plugin uses `gpt-image-2` with the active browser credential and does not accept a model override. |
 
-Omit `model`: the plugin uses `gpt-image-2` with the active browser credential. Without `path`, the result is saved under `~/.local/share/opencode/disk-tmp/opencode/images/<session-id>/<job-id>/` on the server. Generation requires verifiable included Codex usage and will not start if the plugin cannot rule out spending usage credits.
+Without `path`, the output is saved under `~/.local/share/opencode/disk-tmp/opencode/images/<session-id>/<job-id>/` on the server. OpenCode permissions apply to generation, reference reads or downloads, and explicit output paths. Before requesting an image, the job verifies included Codex usage and refuses to generate when it cannot rule out spending paid usage credits. It does not switch accounts or redeem a reset credit for images. Only call the tool when the user asks to generate or edit an image.
 
 ## Troubleshooting
 
@@ -59,18 +86,18 @@ Omit `model`: the plugin uses `gpt-image-2` with the active browser credential. 
 | --- | --- |
 | No badge | Open a **desktop session** and check that the package is listed in the global OpenCode config. The plugin has no terminal badge. |
 | **No saved ChatGPT accounts** | Choose **Add account** in the popover. |
+| **Codex limits unavailable** | Confirm the connected OpenCode server loads the plugin. If only one account fails verification, retry or reconnect that account. |
 | Browser callback cannot reach the server | In the sign-in dialog, expand **Signing in from another device?** and submit the redirect URL before the sign-in expires. |
-| Account shows **Reconnect** | Sign in with Codex browser (legacy). Other methods cannot supply all plugin features. |
+| Account shows **Reconnect** | Sign in with Codex browser (legacy). Other methods cannot supply all plugin features. A compatible sign-in can also show this action if usage verification fails. |
+| Server did not rotate | Check that the request hit a recognized Codex cap before any output and another eligible browser sign-in is saved on the same server. |
+| Account transfer fails | Check for HTTPS or loopback and use a native JSON export containing exactly one ChatGPT sign-in. |
 | Image generation unavailable | Check the active account’s included quota, credit settings and image entitlement. |
 
-## Build and inspect the package
+## npm package contents
 
-From a source checkout with npm and Bun installed:
+| Package export | File | Host |
+| --- | --- | --- |
+| `.` | `dist/index.js` (ESM) | OpenCode server: quota RPC, account rotation, image tool, and legacy profile cleanup. |
+| `./gui-experimental` | `dist/gui-experimental.cjs` (CommonJS) | OpenCode Desktop: session header, account controls, and native import/export dialogs. |
 
-```sh
-npm ci
-npm run build
-npm pack --dry-run
-```
-
-[`index.ts`](./index.ts) registers the server features and builds to `dist/index.js`. [`quota-header.tsx`](./quota-header.tsx) implements the desktop badge and builds to `dist/gui-experimental.cjs`. [`quota-rpc.ts`](./quota-rpc.ts) defines the contract between them. The pack command runs the build again via `prepack`; check its file list for both bundles. Users installing the packaged plugin do not need Bun.
+This package is loaded by OpenCode, not run as a standalone CLI or imported as a general-purpose SDK. The npm tarball includes both bundles, the manifest, and this README. For local builds, tests, and release checks, see the [developer README](https://github.com/lubshad/opencode-codex-toolkit/blob/main/docs/development/README.md).
