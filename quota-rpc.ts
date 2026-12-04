@@ -59,7 +59,10 @@ export const quotaRpc = Rpc.define({
       output: quotaAccounts,
     },
     status: {
-      input: { type: "object", additionalProperties: false },
+      input: {
+        type: "object", additionalProperties: false,
+        properties: { activeOnly: { type: "boolean" } },
+      },
       output: {
         type: "object", required: ["codexAvailable", "accounts"], additionalProperties: false,
         properties: { codexAvailable: { type: "boolean" }, accounts: quotaAccounts },

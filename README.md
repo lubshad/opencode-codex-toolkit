@@ -54,6 +54,8 @@ Rotation applies to ChatGPT token-sharing sign-ins making requests to `https://a
 
 If the provider reports a cap before output starts, the plugin silently replays the same request with the next eligible saved ChatGPT sign-in. No confirmation or resend is needed. The capped sign-in stays on cooldown until the reported reset (or `Retry-After`), or for five minutes if neither is available. Each account is tried at most once per request. Once output or tool work has started, the plugin passes the stream through without replaying it. **The active sign-in changes across sessions** on that OpenCode server. A linked Codex profile is not required for rotation.
 
+Rotation uses the last confirmed Codex readings without making a quota request. It skips accounts with an exhausted window. Among accounts with at least 10% left in every known window, it prefers the one whose most depleted window resets soonest, then the one with more remaining quota. Accounts without a usable reading come before accounts below 10%, and ties keep OpenCode's account order.
+
 If no eligible sign-in remains, the plugin stops the retry and posts **No available ChatGPT account after reaching the usage cap**, with the earliest reported reset if known. Submit the request again once an account is available. A generic HTTP 429 without a recognized cap code does not trigger rotation.
 
 ## Generate or edit an image

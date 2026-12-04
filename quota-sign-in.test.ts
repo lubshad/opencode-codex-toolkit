@@ -44,11 +44,13 @@ createInterface({ input: process.stdin }).on("line", line => {
   if (method === "account/read") reply({ id, result: fs.existsSync("auth.json")
     ? { account: { type: "chatgpt", email: "test@example.com", workspaceName: "Test" } }
     : {} })
-  if (method === "account/rateLimits/read") reply({ id, result: {} })
+  if (method === "account/rateLimits/read") reply({ id, result: {
+    rateLimits: { primary: { windowDurationMins: 10080, usedPercent: 10, resetsAt: Math.floor(Date.now() / 1000) + 3600 } },
+  } })
 })
 `, { mode: 0o700 })
 
-    const { setupQuotaStatus } = await import("./quota-status")
+    const { cachedQuotaWindows, setupQuotaStatus } = await import("./quota-status")
     const { profileName, profilesDirectory } = await import("./profile-cleanup")
     assert.equal(profilesDirectory, join(home, ".local/share/opencode-codex-toolkit/profiles"))
     const storage = new Map<string, string>()
@@ -67,7 +69,7 @@ createInterface({ input: process.stdin }).on("line", line => {
       exportAccount(input: { id: string; passphrase: string }): Promise<{ bundle: string }>
       restoreProfile(input: { id: string; passphrase: string; bundle: string }): Promise<{ restored: boolean }>
     }
-    await setupQuotaStatus({
+    const ctx = {
       integration: {
         get: async () => ({ data: { connections: accounts } }),
         connection: { active: async () => active, resolve: async (saved: typeof account) => credentials.get(saved.id) },
@@ -75,7 +77,8 @@ createInterface({ input: process.stdin }).on("line", line => {
       credential: { activate: async ({ credentialID }: { credentialID: string }) => { active = accounts.find(a => a.id === credentialID)! } },
       storage: { get: async (key: string) => storage.get(key), set: async (key: string, value: string) => { storage.set(key, value) } },
       rpc: { register: async (_contract: unknown, registered: typeof handlers) => { handlers = registered } },
-    } as unknown as Parameters<typeof setupQuotaStatus>[0])
+    } as unknown as Parameters<typeof setupQuotaStatus>[0]
+    await setupQuotaStatus(ctx)
 
     process.env.PATH = join(home, "missing-bin")
     assert.deepEqual(await handlers.status({}), { codexAvailable: false, accounts: [] })
@@ -106,6 +109,7 @@ createInterface({ input: process.stdin }).on("line", line => {
     })()
     assert.equal(completed.state, "confirm")
     assert.equal(completed.description, "test@example.com · Test")
+    assert.deepEqual(await cachedQuotaWindows(ctx, id, Date.now()), [])
     await handlers.confirm({ id, identity: completed.identity })
     assert.equal((await handlers.accounts({}))[0].state, "linked")
 
@@ -141,6 +145,24 @@ createInterface({ input: process.stdin }).on("line", line => {
     if (process.platform !== "win32") assert.equal(auth.mode & 0o777, 0o600)
     await handlers.confirm({ id: destination, identity: completed.identity })
     assert.equal((await handlers.accounts({})).find(row => row.id === destination)?.state, "linked")
+
+    const now = Date.now
+    const initial = await handlers.status({})
+    const cached = initial.accounts.find(row => row.id === destination)!
+    assert.equal(cached.windows.length, 1)
+    assert.deepEqual(await cachedQuotaWindows(ctx, destination, now() + 300_000), cached.windows)
+    assert.deepEqual(await cachedQuotaWindows(ctx, destination, now() + 3_600_000), [])
+    try {
+      Date.now = () => now() + 60_000
+      assert.deepEqual((await handlers.status({ activeOnly: true })).accounts, [cached])
+
+      Date.now = () => now() + 300_000
+      const refreshed = (await handlers.status({ activeOnly: true })).accounts
+      assert.deepEqual(refreshed.map(row => row.id), [destination])
+      assert.ok(refreshed[0].windows[0].observed > cached.windows[0].observed)
+    } finally {
+      Date.now = now
+    }
   } finally {
     if (originalHome === undefined) delete process.env.HOME
     else process.env.HOME = originalHome
