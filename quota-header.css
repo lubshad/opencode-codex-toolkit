@@ -44,17 +44,22 @@
 
 .codex-usage-toolbar {
   display: flex;
+  justify-content: flex-end;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 8px;
 }
 
+.codex-usage-toolbar + [role="status"],
+.codex-usage-account {
+  margin-top: 12px;
+}
+
 .codex-usage-account {
   display: grid;
   justify-items: start;
   gap: 8px;
-  margin-top: 12px;
   padding-top: 12px;
   border-top: 1px solid var(--border-weak-base, GrayText);
 }
