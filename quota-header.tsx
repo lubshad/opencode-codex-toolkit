@@ -413,8 +413,8 @@ export default Plugin.define({
               </ui.Button>
             </span>
             <section ref={popover} popover="auto" aria-label="Codex Usage" class="codex-usage" on:beforetoggle={onPopoverToggle}>
-              <div class="codex-usage-row">
-                <h2>Codex Usage</h2>
+              <h2>Codex Usage</h2>
+              <div class="codex-usage-toolbar" role="group" aria-label="Account actions">
                 <ui.Button variant="contrast" size="small" disabled={loginBusy()} onClick={() => startLogin()}>Add account</ui.Button>
                 <ui.Button variant="ghost" size="small" disabled={transferBusy()} onClick={() => void transferAccount()}>
                   Import account
