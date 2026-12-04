@@ -4,7 +4,6 @@ import { createStore, reconcile } from "solid-js/store"
 import { accountTransferIpc, setupAccountTransferDesktop } from "./account-transfer-desktop"
 import { exportErrors } from "./export-errors"
 import { pollQuotaSignIn } from "./quota-refresh"
-import { passphraseHint, validPassphrase } from "./transfer-passphrase"
 import { quotaRpc, type QuotaAccount, type QuotaStatus, type ResetWindow } from "./quota-rpc"
 import styles from "./quota-header.css?inline"
 
@@ -377,73 +376,9 @@ export default Plugin.define({
           popover.hidePopover()
           try {
             const ipc = ctx.main(accountTransferIpc)
-            const bundle = account ? null : await ipc.chooseBackup({})
-            if ((!account && bundle === null) || current !== scope) return
-            const result = await new Promise<string>((resolve, reject) => runWithOwner(scope.owner, () => {
-              onCleanup(() => resolve("cancelled"))
-              ctx.dialogs.open(dialog => {
-                const [pass, setPass] = createSignal("")
-                const [confirmation, setConfirmation] = createSignal("")
-                const [error, setError] = createSignal<"length" | "match" | "unlock">()
-                const [busy, setBusy] = createSignal(false)
-                let dismissed = false
-                onCleanup(() => {
-                  dismissed = true
-                  setPass("")
-                  setConfirmation("")
-                  setError(undefined)
-                  if (!busy()) resolve("cancelled")
-                })
-                async function submit() {
-                  if (busy() || current !== scope) return
-                  if (!validPassphrase(pass())) return setError("length")
-                  if (account && pass() !== confirmation()) return setError("match")
-                  setError(undefined)
-                  setBusy(true)
-                  try {
-                    const outcome = account
-                      ? await ipc.export({ serverID, id: account.id, passphrase: pass() })
-                      : await ipc.import({ serverID, bundle: bundle!, passphrase: pass() })
-                    resolve(outcome)
-                    dialog.close()
-                  } catch (err) {
-                    if (!dismissed && !account && err instanceof Error && err.message.endsWith("Check the file and passphrase.")) {
-                      setError("unlock")
-                    } else {
-                      reject(err)
-                      dialog.close()
-                    }
-                  } finally {
-                    setBusy(false)
-                  }
-                }
-                return <ui.Dialog title={account ? "Protect the account backup" : "Unlock account backup"}
-                  description={account ? `The backup for ${account.label} contains a live Codex browser sign-in.` : "Enter the backup passphrase. The imported account will be selected for chat across this server’s sessions."}
-                  footer={<>
-                    <ui.Button disabled={busy()} onClick={dialog.close}>Cancel</ui.Button>
-                    <ui.Button variant="contrast" busy={busy()} onClick={() => void submit()}>{account ? "Choose save location" : "Import account"}</ui.Button>
-                  </>}>
-                  <div class="codex-passphrase-fields">
-                    <label>Passphrase
-                      <ui.TextInput label="Passphrase" type="password" size="large" autofocus value={pass()} disabled={busy()}
-                        invalid={error() === "length" || error() === "unlock"}
-                        onInput={v => { setPass(v); setError(undefined) }} onSubmit={() => void submit()} />
-                    </label>
-                    <small role={error() === "length" ? "alert" : undefined}>{passphraseHint}</small>
-                    <Show when={error() === "unlock"}><small role="alert">Could not unlock this backup. Check the passphrase and try again.</small></Show>
-                    <Show when={account}>
-                      <label>Confirm passphrase
-                        <ui.TextInput label="Confirm passphrase" type="password" size="large" value={confirmation()} disabled={busy()}
-                          invalid={error() === "match"} onInput={v => { setConfirmation(v); setError(undefined) }} onSubmit={() => void submit()} />
-                      </label>
-                      <Show when={error() === "match"}><small role="alert">The passphrases don’t match.</small></Show>
-                    </Show>
-                  </div>
-                </ui.Dialog>
-              })
-            }))
+            const result = account ? await ipc.export({ serverID, id: account.id }) : await ipc.import({ serverID })
             if (current !== scope) return
-            if (result === "exported") setTransferStatus("Encrypted account backup saved.")
+            if (result === "exported") setTransferStatus("Account JSON saved.")
             if (result === "imported") setTransferStatus("Browser account imported and selected for chat.")
             if (result === "relink") setTransferStatus("Older account imported. Reconnect it with Codex browser (legacy) to use it.")
             if (!account && result !== "cancelled") await scope.refresh(true)
@@ -453,7 +388,7 @@ export default Plugin.define({
               ...Object.values(exportErrors),
               "Account transfer requires HTTPS or a local connection.",
               "Could not save the backup. Choose a new file in a writable folder.",
-              "Could not open the backup. Check the file and passphrase.",
+              "Choose an OpenCode JSON export containing one ChatGPT account.",
               "The source account is already on this server.",
               "OpenCode could not save the imported sign-in.",
               "Sign-in imported, but its name could not be updated. Retry the import.",
