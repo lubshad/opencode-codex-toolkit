@@ -76,7 +76,20 @@ createInterface({ input: process.stdin }).on("line", line => {
       },
       credential: { activate: async ({ credentialID }: { credentialID: string }) => { active = accounts.find(a => a.id === credentialID)! } },
       storage: { get: async (key: string) => storage.get(key), set: async (key: string, value: string) => { storage.set(key, value) } },
-      rpc: { register: async (_contract: unknown, registered: typeof handlers) => { handlers = registered } },
+      rpc: { register: async (_contract: unknown, registered: Omit<typeof handlers, "exportAccount"> & {
+        exportAccount(input: { id: string; passphrase: string }, context: { error(type: string, message: string, data: object): Error }): Promise<{ bundle: string } | Error>
+      }) => {
+        handlers = {
+          ...registered,
+          async exportAccount(input) {
+            const result = await registered.exportAccount(input, {
+              error: (type, message, data) => Object.assign(new Error(message), { type, data }),
+            })
+            if (result instanceof Error) throw result
+            return result
+          },
+        }
+      } },
     } as unknown as Parameters<typeof setupQuotaStatus>[0]
     await setupQuotaStatus(ctx)
 
@@ -113,12 +126,20 @@ createInterface({ input: process.stdin }).on("line", line => {
     await handlers.confirm({ id, identity: completed.identity })
     assert.equal((await handlers.accounts({}))[0].state, "linked")
 
-    await assert.rejects(handlers.exportAccount({ id, passphrase: "12345" }))
+    await assert.rejects(handlers.exportAccount({ id, passphrase: "12345" }), { type: "export_failed", data: { reason: "backup" } })
     const passphrase = "123456"
+    credentials.set(id, { ...value, methodID: "unsupported-oauth-method" })
+    await assert.rejects(handlers.exportAccount({ id, passphrase }), { type: "export_failed", data: { reason: "credential" } })
     account.label = "Renamed before export"
-    const { bundle } = await handlers.exportAccount({ id, passphrase })
     const { decryptTransfer } = await import("./account-transfer")
-    assert.equal((await decryptTransfer(bundle, passphrase)).label, "Renamed before export")
+    for (const methodID of ["chatgpt-browser", "chatgpt-headless", "chatgpt-token-sharing"]) {
+      credentials.set(id, { ...value, methodID })
+      const { bundle } = await handlers.exportAccount({ id, passphrase })
+      const backup = await decryptTransfer(bundle, passphrase)
+      assert.equal(backup.label, "Renamed before export")
+      assert.equal(backup.credential.methodID, methodID)
+    }
+    const { bundle } = await handlers.exportAccount({ id, passphrase })
     assert.ok(!bundle.includes("test-openai-access") && !bundle.includes("test-codex-access"))
     assert.deepEqual(await handlers.restoreProfile({ id, passphrase, bundle }), { restored: false })
 

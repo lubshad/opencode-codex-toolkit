@@ -34,7 +34,7 @@ Each sign-in gets a separate profile under `~/.local/share/opencode-codex-toolki
 
 When exporting again, confirming replacement in the save dialog replaces the previous backup. Importing again explicitly applies the latest backup’s name and selects its credential; older saved credentials may remain in OpenCode. Backups contain a snapshot of sign-in tokens, not a new login. If chat reports **“Encountered invalidated oauth token for user”**, sign in to ChatGPT again through OpenCode on the destination. Linking the separate Codex profile does not repair the chat token.
 
-The file contains just that OpenCode sign-in and its Codex login, not sessions or quota history. Treat it as sensitive and keep the passphrase separate. Use it to move an account, not to keep the same copied login running on two servers; refreshing tokens on one may invalidate the other. Transfer requires HTTPS or a loopback connection, and supports ChatGPT token-sharing sign-ins with a file-backed Codex profile.
+The file contains just that OpenCode sign-in and its Codex login, not sessions or quota history. Treat it as sensitive and keep the passphrase separate. Use it to move an account, not to keep the same copied login running on two servers; refreshing tokens on one may invalidate the other. Transfer requires HTTPS or a loopback connection, and supports OpenCode ChatGPT browser, headless, and token-sharing sign-ins with a confirmed, file-backed Codex profile. When connected to a remote server, the file is saved on the device running OpenCode Desktop.
 
 ## Read the quota badge
 

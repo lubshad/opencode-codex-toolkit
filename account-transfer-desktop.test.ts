@@ -8,6 +8,7 @@ import { encryptTransfer } from "./account-transfer"
 let handlers: any
 let client: any
 let savePath: string
+let serverURL = "http://localhost:1234"
 mock.module("electron", () => ({
   BrowserWindow: { fromId: () => ({}) },
   dialog: { showSaveDialog: async () => ({ canceled: false, filePath: savePath }) },
@@ -15,7 +16,7 @@ mock.module("electron", () => ({
 mock.module("@opencode/client", () => ({ OpenCode: { make: () => client } }))
 const { setupAccountTransferDesktop } = await import("./account-transfer-desktop")
 setupAccountTransferDesktop({
-  serverEndpoints: { get: () => ({ url: "http://localhost:1234" }) },
+  serverEndpoints: { get: () => ({ url: serverURL }) },
   provide: (_contract: unknown, registered: unknown) => { handlers = registered },
 } as unknown as Parameters<typeof setupAccountTransferDesktop>[0])
 
@@ -65,12 +66,20 @@ test("export replaces the chosen backup after save-dialog confirmation", async (
   try {
     savePath = join(directory, "backup.codex-account")
     await writeFile(savePath, "old backup")
+    serverURL = "https://remote.example.test"
+    client = { rpc: () => ({ exportAccount: async () => {
+      throw { type: "export_failed", message: "untrusted server detail", data: { reason: "profile" } }
+    } }) }
+    await assert.rejects(handlers.export({ serverID: "server", id: "source", passphrase: "123456" }, caller),
+      /reconnect or confirm the Codex profile/)
+    assert.equal(await readFile(savePath, "utf8"), "old backup")
     client = { rpc: () => ({ exportAccount: async () => ({ bundle: "new encrypted backup" }) }) }
     assert.equal(await handlers.export({ serverID: "server", id: "source", passphrase: "123456" }, caller), "exported")
     assert.equal(await readFile(savePath, "utf8"), "new encrypted backup")
     assert.deepEqual(await readdir(directory), ["backup.codex-account"])
     if (process.platform !== "win32") assert.equal((await stat(savePath)).mode & 0o777, 0o600)
   } finally {
+    serverURL = "http://localhost:1234"
     await rm(directory, { recursive: true, force: true })
   }
 })
