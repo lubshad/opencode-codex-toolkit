@@ -13,15 +13,11 @@ export type ResetWindow = {
 export type QuotaAccount = {
   id: string; label: string; active: boolean; windows: ResetWindow[]
   state: string; description: string; identity: string
+  replacementID?: string
   resetCredits: number | null
 }
 
 export type QuotaStatus = { codexAvailable: boolean; accounts: QuotaAccount[] }
-
-export type SignInMethod = "browser" | "device"
-export type SignInPrompt =
-  | { method: "browser"; url: string }
-  | { method: "device"; url: string; code: string }
 
 const bundle = { type: "string", maxLength: transferLimit } as const
 const quotaAccounts = {
@@ -34,6 +30,7 @@ const quotaAccounts = {
       id: { type: "string" }, state: { type: "string" },
       description: { type: "string" }, identity: { type: "string" },
       active: { type: "boolean" },
+      replacementID: { type: "string" },
       resetCredits: { anyOf: [{ type: "integer", minimum: 0 }, { type: "null" }] },
       windows: {
         type: "array",
@@ -79,23 +76,6 @@ export const quotaRpc = Rpc.define({
         outcome: { type: "string", enum: ["reset", "nothingToReset", "noCredit", "alreadyRedeemed"] },
       } },
     },
-    connect: {
-      input: { type: "object", required: ["id"], additionalProperties: false, properties: {
-        id: { type: "string" }, method: { type: "string", enum: ["browser", "device"] },
-      } },
-      output: { oneOf: [
-        { type: "object", required: ["method", "url"], additionalProperties: false, properties: {
-          method: { const: "browser" }, url: { type: "string" },
-        } },
-        { type: "object", required: ["method", "url", "code"], additionalProperties: false, properties: {
-          method: { const: "device" }, url: { type: "string" }, code: { type: "string" },
-        } },
-      ] },
-    },
-    confirm: {
-      input: { type: "object", required: ["id", "identity"], properties: { id: { type: "string" }, identity: { type: "string" } } },
-      output: { type: "object" },
-    },
     exportAccount: {
       input: { type: "object", required: ["id", "passphrase"], additionalProperties: false,
         properties: { id: { type: "string" }, passphrase } },
@@ -106,11 +86,6 @@ export const quotaRpc = Rpc.define({
           properties: { reason: { enum: ["busy", "credential", "profile", "backup"] } },
         },
       },
-    },
-    restoreProfile: {
-      input: { type: "object", required: ["id", "passphrase", "bundle"], additionalProperties: false,
-        properties: { id: { type: "string" }, passphrase, bundle } },
-      output: { type: "object", required: ["restored"], properties: { restored: { type: "boolean" } } },
     },
   },
   events: {},

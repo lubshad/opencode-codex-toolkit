@@ -8,7 +8,7 @@ export default Plugin.define({
   id: "opencode-codex-toolkit",
   async setup(ctx) {
     await setupQuotaStatus(ctx)
-    await setupAccountRotation(ctx, (id, now) => cachedQuotaWindows(ctx, id, now))
+    await setupAccountRotation(ctx, cachedQuotaWindows)
     const stopImages = await setupImageGeneration(ctx)
     const stopCleanup = watchProfileRemoval(ctx)
     return () => {

@@ -7,9 +7,6 @@ import type { Plugin } from "@opencode/plugin"
 export const profilesDirectory = join(process.env.HOME || homedir(), ".local/share/opencode-codex-toolkit/profiles")
 export const profileName = (id: string) => createHash("sha256").update(id).digest("hex")
 
-// Stop any Codex processes using a removed account, including pending sign-ins.
-export const profileUsers = new Map<string, Set<AbortController>>()
-
 export function watchProfileRemoval(ctx: Plugin.Context) {
   const shutdown = new AbortController()
 
@@ -35,7 +32,6 @@ export function watchProfileRemoval(ctx: Plugin.Context) {
       for (const folder of folders) {
         if (shutdown.signal.aborted) return
         if (!folder.isDirectory() || !/^[a-f0-9]{64}$/.test(folder.name) || keep.has(folder.name)) continue
-        for (const user of profileUsers.get(folder.name) ?? []) user.abort()
         await rm(join(profilesDirectory, folder.name), { recursive: true, force: true, maxRetries: 3 })
       }
       for (const key of keys) {

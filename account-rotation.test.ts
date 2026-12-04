@@ -5,8 +5,7 @@ import type { SessionHooks } from "@opencode/plugin/promise/session"
 import { setupAccountRotation } from "./account-rotation.ts"
 import type { ResetWindow } from "./quota-rpc"
 
-async function setup(send: (request: Request) => Promise<Response> = async () => new Response("ok"),
-  quota?: Record<string, ResetWindow[]>) {
+async function setup(quota?: Record<string, ResetWindow[]>, methods: Record<string, string> = {}) {
   const ids = quota ? ["first", ...Object.keys(quota)] : ["first", "second"]
   const accounts = ids.map(id => ({ id, type: "credential", method: "oauth" }))
   let active = accounts[0]
@@ -26,7 +25,7 @@ async function setup(send: (request: Request) => Promise<Response> = async () =>
       connection: {
         active: () => active,
         resolve: async (account: { id: string }) =>
-          ({ type: "oauth", methodID: "chatgpt-token-sharing", access: account.id }),
+          ({ type: "oauth", methodID: methods[account.id] ?? "chatgpt-browser", access: account.id }),
       },
     },
     credential: {
@@ -34,7 +33,7 @@ async function setup(send: (request: Request) => Promise<Response> = async () =>
         active = accounts.find(account => account.id === credentialID)!
       },
     },
-  } as unknown as Plugin.Context, async id => quota?.[id] ?? [], send)
+  } as unknown as Plugin.Context, async id => quota?.[id] ?? [])
 
   const scope = {
     sessionID: "test-session",
@@ -43,9 +42,12 @@ async function setup(send: (request: Request) => Promise<Response> = async () =>
     kind: "primary",
   } as const
   const request = async () => {
+    const legacy = methods[active.id] !== "chatgpt-token-sharing"
+    const url = legacy ? "https://chatgpt.com/backend-api/codex/responses" : "https://api.openai.com/v1/responses"
     const event = {
       ...scope,
-      request: new Request("https://api.openai.com/v1/responses", { method: "POST", body: '{"input":"hi"}' }),
+      request: new Request(url, { method: "POST", body: '{"input":"hi"}',
+        headers: legacy ? { authorization: `Bearer ${active.id}`, "chatgpt-account-id": active.id } : {} }),
     } as unknown as SessionHooks["http.request"]
     await hooks["http.request"](event)
     return event
@@ -58,6 +60,50 @@ async function setup(send: (request: Request) => Promise<Response> = async () =>
   }
   return { request, fail, storage, hooks }
 }
+
+test("rebuilds the browser request for the next workspace", async () => {
+  const { fail, request, hooks } = await setup()
+  const cap = () => Response.json({ error: { code: "usage_limit_reached" } }, { status: 429 })
+  const result = await fail(cap())
+  assert.equal(result.status, 503)
+  const original = await request()
+  const retry: SessionHooks["retry"] = { ...original, attempt: 2,
+    error: { type: "api", message: JSON.parse(result.responseBody).error.message }, decision: { retry: false } }
+  await hooks.retry(retry)
+  assert.deepEqual(retry.decision, { retry: true, delay: 0 })
+  const next = await request()
+  assert.equal(next.request.headers.get("authorization"), "Bearer second")
+  assert.equal(next.request.headers.get("chatgpt-account-id"), "second")
+  const ok = { ...next, response: new Response("one reply") }
+  await hooks["http.response"](ok)
+  assert.equal(await ok.response.text(), "one reply")
+  assert.equal((await fail(cap())).status, 400, "the account on cooldown cannot be selected again")
+})
+
+test("does not switch to an unmigrated account", async () => {
+  const { fail } = await setup(undefined, { second: "chatgpt-token-sharing" })
+  assert.equal((await fail(Response.json({ error: { code: "usage_limit_reached" } }, { status: 429 }))).status, 400)
+})
+
+test("rotates on an early legacy WebSocket cap but ignores errors after tool work", async () => {
+  const { hooks, request, storage } = await setup()
+  const { request: original, ...scope } = await request()
+  const handshake = { ...scope, url: original.url.replace("https:", "wss:"), headers: Object.fromEntries(original.headers) }
+  const receive = async (payload: object) => {
+    const event = { ...scope, frame: JSON.stringify(payload) }
+    await hooks["experimental.ws.receive"](event)
+    return JSON.parse(event.frame)
+  }
+  const cap = { type: "error", error: { code: "usage_limit_reached" } }
+  await hooks["experimental.ws.handshake"](handshake)
+  await receive({ type: "response.output_item.added", item: { type: "function_call" } })
+  assert.deepEqual(await receive(cap), cap)
+  assert.equal(storage.size, 0)
+  await hooks["experimental.ws.handshake"](handshake)
+  await receive({ type: "response.created" })
+  assert.equal((await receive(cap)).status, 503)
+  assert.equal((await request()).request.headers.get("authorization"), "Bearer second")
+})
 
 test("rotates and rebinds the retry after an HTTP 200 streamed usage cap", async () => {
   const { fail, request, storage } = await setup()
@@ -72,7 +118,7 @@ test("rotates and rebinds the retry after an HTTP 200 streamed usage cap", async
     },
   })
   const result = await fail(new Response(stream, { headers: { "content-type": "text/event-stream" } }))
-  assert.equal(result.responseBody, "ok")
+  assert.equal(result.status, 503)
   assert.equal(storage.get("quota/first")?.known, false)
   assert.equal((await request()).request.headers.get("authorization"), "Bearer second")
 })
@@ -80,8 +126,9 @@ test("rotates and rebinds the retry after an HTTP 200 streamed usage cap", async
 test("preserves HTTP cap rotation and stops when both accounts are capped", async () => {
   const body = JSON.stringify({ error: { type: "usage_limit_reached" } })
   const cap = () => new Response(body, { status: 429, headers: { "retry-after": "120" } })
-  const { fail, request, storage } = await setup(async () => cap())
+  const { fail, request, storage } = await setup()
 
+  assert.equal((await fail(cap())).status, 503)
   const result = await fail(cap())
   assert.equal(result.status, 400)
   assert.match(result.responseBody, /No available ChatGPT account/)
@@ -103,9 +150,9 @@ for (const { name, second, third, expected } of [
   { name: "the existing order when no readings are available", second: [], third: [], expected: "second" },
 ]) {
   test(`prioritizes ${name}`, async () => {
-    const { fail, request } = await setup(undefined, { second, third })
+    const { fail, request } = await setup({ second, third })
     const cap = new Response(JSON.stringify({ error: { code: "usage_limit_reached" } }), { status: 429 })
-    assert.equal((await fail(cap)).responseBody, "ok")
+    assert.equal((await fail(cap)).status, 503)
     assert.equal((await request()).request.headers.get("authorization"), `Bearer ${expected}`)
   })
 }
@@ -120,22 +167,6 @@ test("does not rotate on a generic HTTP 429", async () => {
   assert.equal((await request()).request.headers.get("authorization"), "Bearer first")
 })
 
-test("recovers inside http.response before OpenCode rejects a streamed cap", async () => {
-  const body = JSON.stringify({ type: "error", sequence_number: 3, error: {
-    type: "invalid_request_error", code: "subscription_sharing_usage_limit_exceeded",
-  } })
-  const answer = 'data: {"type":"response.output_text.delta","delta":"Hello"}\n\n'
-  const { fail } = await setup(async request => {
-    assert.equal(request.headers.get("authorization"), "Bearer second")
-    assert.equal(await request.text(), '{"input":"hi"}')
-    return new Response(answer, { headers: { "content-type": "text/event-stream" } })
-  })
-  const result = await fail(new Response(`data: {"type":"response.created"}\n\ndata: ${body}\n\n`, {
-    headers: { "content-type": "text/event-stream" },
-  }))
-  assert.equal(result.responseBody, answer)
-})
-
 for (const contentType of [undefined, "text/event-stream"]) {
   test(`rotates past response.metadata with content-type ${contentType ?? "absent"}`, async () => {
     const { fail } = await setup()
@@ -145,12 +176,12 @@ for (const contentType of [undefined, "text/event-stream"]) {
     ]
     const bytes = new TextEncoder().encode(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(""))
     const result = await fail(new Response(bytes, { headers: contentType ? { "content-type": contentType } : {} }))
-    assert.equal(result.responseBody, "ok")
+    assert.equal(result.status, 503)
   })
 }
 
 test("delivers the first output without waiting for completion or replaying a later error", async () => {
-  const { hooks, request, storage } = await setup(async () => assert.fail("must not replay partial output"))
+  const { hooks, request, storage } = await setup()
   const output = 'data: {"type":"response.output_text.delta","delta":"Hi"}\n\n'
   const cap = 'data: {"type":"error","error":{"code":"usage_limit_reached"}}\n\n'
   let source!: ReadableStreamDefaultController<Uint8Array>
