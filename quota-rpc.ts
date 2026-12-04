@@ -1,6 +1,5 @@
 import { Rpc } from "@opencode/plugin/rpc"
 import { transferLimit } from "./account-transfer"
-import { passphraseSchema as passphrase } from "./transfer-passphrase"
 
 export type ResetWindow = {
   minutes: number
@@ -77,13 +76,13 @@ export const quotaRpc = Rpc.define({
       } },
     },
     exportAccount: {
-      input: { type: "object", required: ["id", "passphrase"], additionalProperties: false,
-        properties: { id: { type: "string" }, passphrase } },
+      input: { type: "object", required: ["id"], additionalProperties: false,
+        properties: { id: { type: "string" } } },
       output: { type: "object", required: ["bundle"], properties: { bundle } },
       errors: {
         export_failed: {
           type: "object", required: ["reason"], additionalProperties: false,
-          properties: { reason: { enum: ["busy", "credential", "profile", "backup"] } },
+          properties: { reason: { enum: ["credential"] } },
         },
       },
     },

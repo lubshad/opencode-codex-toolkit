@@ -1,5 +1,5 @@
 import type { Plugin } from "@opencode/plugin"
-import { encryptTransfer, transferCredential } from "./account-transfer"
+import { transferEntry } from "./account-transfer"
 import { legacyLogin, readUsage, redeemCredit, savedLogin, type LegacyLogin } from "./legacy-codex"
 import { quotaRpc, type QuotaAccount } from "./quota-rpc"
 import { exportErrors } from "./export-errors"
@@ -93,15 +93,19 @@ export async function setupQuotaStatus(ctx: Plugin.Context) {
       }
     },
     exportAccount: async (input, context) => {
-      const { id, passphrase } = input as { id: string; passphrase: string }
+      const { id } = input as { id: string }
       const { data } = await ctx.integration.get({ integrationID: "openai" })
       const account = data.connections.find(c => c.type === "credential" && c.id === id)
       const value = account && await ctx.integration.connection.resolve(account)
-      const login = legacyLogin(value)
-      if (account?.type !== "credential" || !login) return context.error("export_failed", exportErrors.credential, { reason: "credential" })
-      const usage = await reading(id, login)
-      return { bundle: await encryptTransfer({ label: account.label, sourceID: id, identity: usage.identity,
-        credential: transferCredential(value) }, passphrase) }
+      if (account?.type !== "credential") return context.error("export_failed", exportErrors.credential, { reason: "credential" })
+      const active = await ctx.integration.connection.active("openai")
+      try {
+        const entry = transferEntry({ id, label: account.label, integrationID: "openai", value,
+          active: active?.type === "credential" && active.id === id })
+        return { bundle: JSON.stringify([entry], null, 2) + "\n" }
+      } catch {
+        return context.error("export_failed", exportErrors.credential, { reason: "credential" })
+      }
     },
   })
 }

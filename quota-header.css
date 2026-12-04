@@ -117,10 +117,3 @@
   grid-template-columns: minmax(0, 1fr);
   gap: 6px;
 }
-.codex-passphrase-fields, .codex-passphrase-fields label {
-  display: grid;
-  gap: 6px;
-}
-.codex-passphrase-fields [role="alert"] {
-  color: var(--text-critical-base, FireBrick);
-}

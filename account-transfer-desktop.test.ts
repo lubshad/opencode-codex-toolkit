@@ -3,7 +3,7 @@ import { mock, test } from "bun:test"
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { encryptTransfer } from "./account-transfer"
+import { parseTransfer } from "./account-transfer"
 
 let handlers: any
 let client: any
@@ -11,7 +11,7 @@ let savePath: string
 let serverURL = "http://localhost:1234"
 mock.module("electron", () => ({
   BrowserWindow: { fromId: () => ({}) },
-  dialog: { showSaveDialog: async () => ({ canceled: false, filePath: savePath }) },
+  dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [savePath] }), showSaveDialog: async () => ({ canceled: false, filePath: savePath }) },
 }))
 mock.module("@opencode/client", () => ({ OpenCode: { make: () => client } }))
 const { setupAccountTransferDesktop } = await import("./account-transfer-desktop")
@@ -22,10 +22,24 @@ setupAccountTransferDesktop({
 
 const caller = { window: 1, signal: new AbortController().signal }
 const backup = {
-  label: "Renamed account", sourceID: "source", identity: "test@example.com",
-  credential: { type: "oauth", methodID: "chatgpt-browser", access: "test-access", refresh: "test-refresh", expires: 0 },
-  codex: { tokens: { id_token: "test-id", access_token: "test-access", refresh_token: "test-refresh" } },
+  label: "Renamed account", id: "source", integrationID: "openai", active: false,
+  value: { type: "oauth", methodID: "chatgpt-browser", access: "test-access", refresh: "test-refresh", expires: 0 },
 }
+
+async function importEntry(entry: typeof backup) {
+  const directory = await mkdtemp(join(tmpdir(), "codex-import-test-"))
+  try {
+    savePath = join(directory, "account.json")
+    await writeFile(savePath, JSON.stringify([entry]))
+    return await handlers.import({ serverID: "server" }, caller)
+  } finally { await rm(directory, { recursive: true, force: true }) }
+}
+
+test("rejects multi-account, wrong integration and old encrypted backups", () => {
+  for (const bundle of [JSON.stringify([backup, backup]), JSON.stringify([{ ...backup, integrationID: "other" }]), "CodexToolkit.1.old"]) {
+    assert.throws(() => parseTransfer(bundle))
+  }
+})
 
 test("repeat import applies the new name and selects the imported credential for chat", async () => {
   for (const reuse of [false, true]) {
@@ -39,7 +53,7 @@ test("repeat import applies the new name and selects the imported credential for
       }),
       credential: {
         create: async (input: any) => {
-          assert.deepEqual(input.value, backup.credential)
+          assert.deepEqual(input.value, backup.value)
           calls.push("create")
           if (reuse) return rows[0]
           const row = { id: "new", label: input.label }
@@ -53,8 +67,7 @@ test("repeat import applies the new name and selects the imported credential for
         activate: async ({ credentialID }: any) => { calls.push("activate"); active = credentialID },
       },
     }
-    const bundle = await encryptTransfer(backup, "123456")
-    assert.equal(await handlers.import({ serverID: "server", passphrase: "123456", bundle }, caller), "imported")
+    assert.equal(await importEntry(backup), "imported")
     assert.equal(active, reuse ? "previous" : "new")
     assert.equal(rows.find(row => row.id === active)?.label, backup.label)
     assert.deepEqual(calls, ["create", "rename", "activate"])
@@ -64,19 +77,19 @@ test("repeat import applies the new name and selects the imported credential for
 test("export replaces the chosen backup after save-dialog confirmation", async () => {
   const directory = await mkdtemp(join(tmpdir(), "codex-export-test-"))
   try {
-    savePath = join(directory, "backup.codex-account")
+    savePath = join(directory, "backup.json")
     await writeFile(savePath, "old backup")
     serverURL = "https://remote.example.test"
     client = { rpc: () => ({ exportAccount: async () => {
-      throw { type: "export_failed", message: "untrusted server detail", data: { reason: "profile" } }
+      throw { type: "export_failed", message: "untrusted server detail", data: { reason: "credential" } }
     } }) }
-    await assert.rejects(handlers.export({ serverID: "server", id: "source", passphrase: "123456" }, caller),
-      /reconnect the browser account/)
+    await assert.rejects(handlers.export({ serverID: "server", id: "source" }, caller),
+      /Reconnect the account/)
     assert.equal(await readFile(savePath, "utf8"), "old backup")
-    client = { rpc: () => ({ exportAccount: async () => ({ bundle: "new encrypted backup" }) }) }
-    assert.equal(await handlers.export({ serverID: "server", id: "source", passphrase: "123456" }, caller), "exported")
-    assert.equal(await readFile(savePath, "utf8"), "new encrypted backup")
-    assert.deepEqual(await readdir(directory), ["backup.codex-account"])
+    client = { rpc: () => ({ exportAccount: async () => ({ bundle: JSON.stringify([backup]) }) }) }
+    assert.equal(await handlers.export({ serverID: "server", id: "source" }, caller), "exported")
+    assert.equal(await readFile(savePath, "utf8"), JSON.stringify([backup]))
+    assert.deepEqual(await readdir(directory), ["backup.json"])
     if (process.platform !== "win32") assert.equal((await stat(savePath)).mode & 0o777, 0o600)
   } finally {
     serverURL = "http://localhost:1234"
@@ -97,11 +110,8 @@ test("non-browser backups request migration without activation; browser activati
       activate: async () => { selected = true },
     },
   }
-  const bundle = await encryptTransfer({ ...backup, credential: { ...backup.credential, methodID: "chatgpt-token-sharing" } }, "123456")
-  const input = { serverID: "server", passphrase: "123456", bundle }
-  assert.equal(await handlers.import(input, caller), "relink")
+  assert.equal(await importEntry({ ...backup, value: { ...backup.value, methodID: "chatgpt-token-sharing" } }), "relink")
   assert.equal(selected, false)
-  input.bundle = await encryptTransfer(backup, "123456")
   client.credential.activate = async () => { throw new Error("Activation failed") }
-  await assert.rejects(handlers.import(input, caller), /could not be selected for chat/)
+  await assert.rejects(importEntry(backup), /could not be selected for chat/)
 })

@@ -5,22 +5,21 @@ import { Schema } from "effect"
 import { Ipc } from "@opencode/plugin/gui"
 import type { MainContext } from "@opencode/plugin/gui/main"
 import { OpenCode } from "@opencode/client"
-import { decryptTransfer, transferLimit } from "./account-transfer"
+import { parseTransfer, transferLimit } from "./account-transfer"
 import { exportErrors, type ExportError } from "./export-errors"
 import { quotaRpc, type QuotaAccount } from "./quota-rpc"
 
 const result = Schema.Literals(["cancelled", "exported", "imported", "relink"])
-const base = { serverID: Schema.String, passphrase: Schema.String }
+const base = { serverID: Schema.String }
 export const accountTransferIpc = Ipc.define({
   id: "opencode-codex-toolkit.account-transfer",
   methods: {
     export: { input: Schema.Struct({ ...base, id: Schema.String }), output: result },
-    chooseBackup: { input: Schema.Struct({}), output: Schema.NullOr(Schema.String) },
-    import: { input: Schema.Struct({ ...base, bundle: Schema.String }), output: result },
+    import: { input: Schema.Struct(base), output: result },
   },
 })
 
-const filters = [{ name: "Encrypted Codex account backup", extensions: ["codex-account"] }]
+const filters = [{ name: "OpenCode account JSON", extensions: ["json"] }]
 
 async function readBackup(path: string) {
   const file = await open(path, "r")
@@ -51,17 +50,17 @@ export function setupAccountTransferDesktop(ctx: MainContext) {
   }
 
   ctx.provide(accountTransferIpc, {
-    export: async ({ serverID, id, passphrase }, caller) => {
+    export: async ({ serverID, id }, caller) => {
       const window = BrowserWindow.fromId(caller.window)
       if (!window) return "cancelled"
       const server = client(serverID)
       const file = await dialog.showSaveDialog(window, {
-        title: "Export account", defaultPath: "codex-backup.codex-account", filters,
+        title: "Export account", defaultPath: "openai-account.json", filters,
         properties: ["showOverwriteConfirmation"],
       })
       if (file.canceled || !file.filePath) return "cancelled"
       caller.signal.throwIfAborted()
-      const { bundle } = await server.rpc(quotaRpc).exportAccount({ id, passphrase }, { signal: caller.signal })
+      const { bundle } = await server.rpc(quotaRpc).exportAccount({ id }, { signal: caller.signal })
         .catch((error: { type?: unknown; data?: { reason?: unknown } } | null) => {
           const reason = error?.data?.reason
           if (error?.type === "export_failed" && typeof reason === "string" && Object.hasOwn(exportErrors, reason)) {
@@ -81,33 +80,31 @@ export function setupAccountTransferDesktop(ctx: MainContext) {
       }
       return "exported"
     },
-    chooseBackup: async (_input, caller) => {
+    import: async ({ serverID }, caller) => {
       const window = BrowserWindow.fromId(caller.window)
-      if (!window) return null
+      if (!window) return "cancelled"
       const file = await dialog.showOpenDialog(window, { title: "Import account", properties: ["openFile"], filters })
-      if (file.canceled || !file.filePaths[0]) return null
-      return readBackup(file.filePaths[0])
-    },
-    import: async ({ serverID, passphrase, bundle }, caller) => {
+      if (file.canceled || !file.filePaths[0]) return "cancelled"
+      const bundle = await readBackup(file.filePaths[0])
       const server = client(serverID)
-      let account: Awaited<ReturnType<typeof decryptTransfer>>
+      let account: Awaited<ReturnType<typeof parseTransfer>>
       try {
-        account = await decryptTransfer(bundle, passphrase)
+        account = parseTransfer(bundle)
       } catch {
-        throw new Error("Could not open the backup. Check the file and passphrase.")
+        throw new Error("Choose an OpenCode JSON export containing one ChatGPT account.")
       }
       const options = { signal: caller.signal }
       const quota = server.rpc(quotaRpc)
       const existing = await quota.accounts({}, options)
         .catch(() => { throw new Error("Could not check accounts on the destination server.") }) as QuotaAccount[]
-      if (existing.some(row => row.id === account.sourceID)) throw new Error("The source account is already on this server.")
+      if (existing.some(row => row.id === account.id)) throw new Error("The source account is already on this server.")
       const credential = await server.credential.create({
-        integrationID: "openai", label: account.label, value: account.credential, activate: false,
+        integrationID: "openai", label: account.label, value: account.value, activate: false,
       }, options).catch(() => { throw new Error("OpenCode could not save the imported sign-in.") })
       // Create may return an existing credential. Apply the exported name explicitly.
       await server.credential.update({ credentialID: credential.id, label: account.label }, options)
         .catch(() => { throw new Error("Sign-in imported, but its name could not be updated. Retry the import.") })
-      if (account.credential.methodID !== "chatgpt-browser") return "relink"
+      if (account.value.methodID !== "chatgpt-browser") return "relink"
       await server.credential.activate({ credentialID: credential.id }, options)
         .catch(() => { throw new Error("Sign-in imported, but could not be selected for chat. Select it from Codex Usage and try again.") })
       return "imported"

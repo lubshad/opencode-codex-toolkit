@@ -9,7 +9,7 @@ Add the package to your **global** `~/.config/opencode/opencode.json`. One entry
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["opencode-codex-toolkit@0.3.0"]
+  "plugins": ["opencode-codex-toolkit@0.4.0"]
 }
 ```
 
@@ -29,7 +29,7 @@ To redeem a reset credit, choose **Use a reset credit** and confirm the account.
 
 ## Move a saved sign-in
 
-Choose **⋯ → Export account** and protect the backup with a passphrase. On the destination, choose **Import account**. New backups contain one browser credential; older encrypted backups are still readable and their separate Codex profile is ignored. Browser imports select the imported sign-in for chat. Other imported methods need **Reconnect**. Transfer requires HTTPS or loopback. The file contains live tokens: refreshing the same copied login on two servers can invalidate it.
+Choose **⋯ → Export account** on the account you want to move. The JSON file contains only that sign-in and works with `opencode auth import <file>`. On the destination you can also choose **Import account** and select a native OpenCode JSON export containing one ChatGPT account. Browser imports select the imported sign-in for chat. Older encrypted `.codex-account` files are no longer supported; export the account again from its source. Transfer requires HTTPS or loopback. The file contains live tokens: refreshing the same copied login on two servers can invalidate it.
 
 ## When an account hits a cap
 

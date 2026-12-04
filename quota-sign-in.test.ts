@@ -1,7 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import type { Plugin } from "@opencode/plugin"
-import { decryptTransfer } from "./account-transfer"
 import { generateImage } from "./legacy-codex"
 import { setupQuotaStatus } from "./quota-status"
 import type { QuotaStatus } from "./quota-rpc"
@@ -63,10 +62,9 @@ test("one browser credential serves quota, transfers, credit resets and images w
     assert.equal(old.replacementID, undefined)
     oldEmail = "owner@example.test"
     assert.equal((await handlers.status({})).accounts[1].replacementID, "browser")
-    const { bundle } = await handlers.exportAccount({ id: "browser", passphrase: "test-pass" }, {})
-    const backup = await decryptTransfer(bundle, "test-pass")
-    assert.deepEqual(backup.credential, value)
-    assert.ok(!("codex" in backup))
+    const { bundle } = await handlers.exportAccount({ id: "old" }, {})
+    assert.deepEqual(JSON.parse(bundle), [{ id: "old", label: "Old", integrationID: "openai", active: false,
+      value: { ...value, methodID: "chatgpt-token-sharing", metadata: { email: oldEmail } } }])
     const redemption = { id: "browser", identity: ready.identity, idempotencyKey: "retry-key" }
     await assert.rejects(handlers.redeem({ ...redemption, identity: oldEmail }))
     assert.equal((await handlers.redeem(redemption)).outcome, "alreadyRedeemed")
