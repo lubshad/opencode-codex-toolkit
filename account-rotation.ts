@@ -7,104 +7,124 @@ const caps = new Set([
   "usage_limit_reached",
 ])
 
-function usageCap(body: string) {
+function parse(body: string) {
+  try { return JSON.parse(body) } catch { return undefined }
+}
+
+function usageCap(payload: any) {
+  const error = payload?.error ?? payload?.response?.error ?? payload
+  if (![error?.code, error?.type, payload?.code].some(value => caps.has(value))) return
+  const now = Date.now()
+  const reset = [Number(error.resets_at) * 1000, now + Number(error.resets_in_seconds) * 1000]
+    .find(time => time > now && time <= 8.64e15)
+  return { reset }
+}
+
+// Inspect only the startup frames. After any output or tool work, replaying a
+// request could duplicate it. The untouched branch streams through normally.
+async function earlyCap(response: Response) {
+  if (response.status >= 400) return usageCap(parse(await response.clone().text()))
+  const contentType = response.headers.get("content-type")
+  if (!response.body || (contentType && !contentType.startsWith("text/event-stream"))) return
+  const reader = response.clone().body!.getReader()
+  const decoder = new TextDecoder()
+  let pending = ""
+  let size = 0
   try {
-    const { error } = JSON.parse(body)
-    if (!caps.has(error?.code) && !caps.has(error?.type)) return
-    const absolute = Number(error.resets_at) * 1000
-    const relative = Date.now() + Number(error.resets_in_seconds) * 1000
-    const reset = [absolute, relative].find(time =>
-      Number.isFinite(time) && time > Date.now() && time <= 8.64e15)
-    return { reset }
-  } catch {
-    return
+    while (size < 256 * 1024) {
+      const { value, done } = await reader.read()
+      if (done) return
+      size += value.byteLength
+      pending += decoder.decode(value, { stream: true })
+      let boundary
+      while ((boundary = /\r\n\r\n|\n\n|\r\r/.exec(pending))) {
+        const frame = pending.slice(0, boundary.index)
+        pending = pending.slice(boundary.index + boundary[0].length)
+        const data = frame.split(/\r\n|\r|\n/).filter(line => line.startsWith("data:"))
+          .map(line => line.slice(5).trimStart()).join("\n")
+        if (!data) continue
+        const payload = parse(data)
+        if (payload?.type === "error" || payload?.type === "response.failed") return usageCap(payload)
+        if (!["response.created", "response.in_progress", "response.metadata"].includes(payload?.type)) return
+      }
+    }
+  } finally {
+    // A tee's cancellation can wait for its other reader. Never await it.
+    void reader.cancel().catch(() => {})
   }
 }
 
-// Credential activation affects all sessions. Serialize switches across instances
-// of this plugin in the server process.
 let switching = Promise.resolve()
+type Cooldown = { until: number; known: boolean }
 
-export async function setupAccountRotation(ctx: Plugin.Context) {
+export async function setupAccountRotation(ctx: Plugin.Context, send = (request: Request) => fetch(request)) {
   const requests = new WeakMap<Request, string>()
-  const failures = new Map<string, { id: string; body: string; reset?: number }[]>()
 
-  await ctx.session.hook("http.request", async event => {
-    const { request } = event
+  async function rotate(id: string, reset: number | undefined, tried: Set<string>) {
+    const now = Date.now()
+    const previous = await ctx.storage.get(`quota/${id}`) as Cooldown | undefined
+    if (reset || !previous?.known || previous.until <= now) {
+      await ctx.storage.set(`quota/${id}`, { until: reset ?? now + 300_000, known: !!reset })
+    }
+    const result = await ctx.integration.get({ integrationID: "openai" })
+    let earliest = Infinity
+    for (const account of result.data.connections) {
+      if (account.type !== "credential" || account.method !== "oauth" || account.status) continue
+      const cooldown = await ctx.storage.get(`quota/${account.id}`) as Cooldown | undefined
+      if (cooldown && cooldown.until > now) {
+        if (cooldown.known) earliest = Math.min(earliest, cooldown.until)
+        continue
+      }
+      if (tried.has(account.id)) continue
+      const credential = await ctx.integration.connection.resolve(account).catch(() => undefined)
+      if (credential?.type !== "oauth" || credential.methodID !== "chatgpt-token-sharing") continue
+      const active = await ctx.integration.connection.active("openai")
+      if (active?.type !== "credential" || active.method !== "oauth") return
+      if (active.id !== account.id) await ctx.credential.activate({ credentialID: account.id })
+      return { id: account.id, access: credential.access } as const
+    }
+    return { earliest } as const
+  }
+
+  await ctx.session.hook("http.request", async ({ request }) => {
     const url = new URL(request.url)
     if (url.origin !== "https://api.openai.com" || url.pathname !== "/v1/responses") return
     const active = await ctx.integration.connection.active("openai")
     if (active?.type !== "credential" || active.method !== "oauth") return
     const credential = await ctx.integration.connection.resolve(active)
     if (credential?.type !== "oauth" || credential.methodID !== "chatgpt-token-sharing") return
-    // A physical retry can reuse the original model request. Bind the actual
-    // outbound request to the currently selected account on every attempt.
     request.headers.set("authorization", `Bearer ${credential.access}`)
     requests.set(request, active.id)
   }, provider)
 
   await ctx.session.hook("http.response", async event => {
-    const id = requests.get(event.request)
-    if (!id) return
-    if (event.response.status < 400) return
-    const body = await event.response.clone().text()
-    const cap = usageCap(body)
-    if (!cap) return
-    const retryAfter = event.response.headers.get("retry-after")
-    const retryTime = retryAfter && /^\d+$/.test(retryAfter)
-      ? Date.now() + Number(retryAfter) * 1000 : Date.parse(retryAfter ?? "")
-    const reset = cap.reset ?? (retryTime > Date.now() && retryTime <= 8.64e15 ? retryTime : undefined)
-    const pending = failures.get(event.sessionID) ?? []
-    const failure = { id, body, reset }
-    pending.push(failure)
-    failures.set(event.sessionID, pending)
-    // Canceled requests may never reach the retry hook.
-    setTimeout(() => {
-      const remaining = failures.get(event.sessionID)?.filter(entry => entry !== failure)
-      if (remaining?.length) failures.set(event.sessionID, remaining)
-      else failures.delete(event.sessionID)
-    }, 60_000).unref()
-  }, provider)
-
-  await ctx.session.hook("retry", async event => {
-    const pendingFailures = failures.get(event.sessionID)
-    if (!pendingFailures) return
-    const error = event.error as { response?: { body?: string }; message: string }
-    const index = pendingFailures.findIndex(entry => entry.body === (error.response?.body ?? error.message))
-    if (index < 0) return
-    const [failure] = pendingFailures.splice(index, 1)
-    if (!pendingFailures.length) failures.delete(event.sessionID)
-    const rotate = async () => {
-      const key = (id: string) => `quota/${id}`
-      const now = Date.now()
-      // Without a provider reset, permit a fresh probe after five minutes.
-      await ctx.storage.set(key(failure.id), { until: failure.reset ?? now + 300_000, known: !!failure.reset })
-      const result = await ctx.integration.get({ integrationID: "openai" })
-      const active = await ctx.integration.connection.active("openai")
-      if (active?.type !== "credential" || active.method !== "oauth") return
-      let earliest = Infinity
-      for (const account of result.data.connections) {
-        if (account.type !== "credential" || account.method !== "oauth" || account.status) continue
-        const cooldown = await ctx.storage.get(key(account.id)) as { until: number; known: boolean } | undefined
-        if (cooldown && cooldown.until > now) {
-          if (cooldown.known) earliest = Math.min(earliest, cooldown.until)
-          continue
-        }
-        const credential = await ctx.integration.connection.resolve(account)
-        if (credential?.type !== "oauth" || credential.methodID !== "chatgpt-token-sharing") continue
-        if (active.id !== account.id) await ctx.credential.activate({ credentialID: account.id })
-        event.decision = { retry: true, delay: 0 }
+    const { request } = event
+    let id = requests.get(request)
+    const tried = new Set<string>()
+    while (id) {
+      const response = event.response
+      const cap = await earlyCap(response)
+      if (!cap || request.signal.aborted) return
+      tried.add(id)
+      const retryAfter = response.headers.get("retry-after") ?? ""
+      const until = /^\d+$/.test(retryAfter) ? Date.now() + Number(retryAfter) * 1000 : Date.parse(retryAfter)
+      const reset = cap.reset ?? (until > Date.now() && until <= 8.64e15 ? until : undefined)
+      const failedID = id
+      const pending = switching.then(() => rotate(failedID, reset, tried))
+      switching = pending.then(() => {}, () => {})
+      const next = await pending
+      if (!next) return
+      void response.body?.cancel().catch(() => {})
+      if (!next.id) {
+        const resetText = Number.isFinite(next.earliest) ? ` Earliest reported reset: ${new Date(next.earliest).toISOString()}.` : ""
+        const message = `No available ChatGPT account after reaching the usage cap.${resetText}`
+        event.response = Response.json({ error: { message, type: "invalid_request_error" } }, { status: 400 })
         return
       }
-      event.decision = { retry: false }
-      const reset = Number.isFinite(earliest) ? ` Earliest reported reset: ${new Date(earliest).toISOString()}.` : ""
-      await ctx.session.synthetic({
-        sessionID: event.sessionID, resume: false,
-        text: `No available ChatGPT account after reaching the usage cap.${reset}`,
-      })
+      const replay = new Request(request.clone(), { redirect: "error" })
+      replay.headers.set("authorization", `Bearer ${next.access}`)
+      event.response = await send(replay)
+      id = next.id
     }
-    const pending = switching.then(rotate)
-    switching = pending.catch(() => {})
-    await pending
   }, provider)
 }
