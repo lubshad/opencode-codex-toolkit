@@ -1,36 +1,35 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createRoot, createSignal } from "solid-js"
-import { scheduleQuotaRefresh } from "./quota-refresh.ts"
+import { pollQuotaSignIn } from "./quota-refresh.ts"
 
-test("checks pending sign-in every five seconds, then resumes normal refreshes", ({ mock }) => {
+test("polls every five seconds only while sign-in is pending", ({ mock }) => {
   mock.timers.enable({ apis: ["setInterval"] })
   let refreshes = 0
   const [authorizing, setAuthorizing] = createSignal(false)
   const dispose = createRoot(dispose => {
-    scheduleQuotaRefresh(authorizing, () => { refreshes++ })
+    pollQuotaSignIn(authorizing, () => { refreshes++ })
     return dispose
   })
 
   try {
     mock.timers.tick(30_000)
-    assert.equal(refreshes, 1)
+    assert.equal(refreshes, 0)
     setAuthorizing(true)
     mock.timers.tick(4_999)
-    assert.equal(refreshes, 1)
+    assert.equal(refreshes, 0)
     mock.timers.tick(1)
-    assert.equal(refreshes, 2)
+    assert.equal(refreshes, 1)
     mock.timers.tick(5_000)
-    assert.equal(refreshes, 3)
+    assert.equal(refreshes, 2)
 
     setAuthorizing(false)
-    mock.timers.tick(29_999)
-    assert.equal(refreshes, 3)
-    mock.timers.tick(1)
-    assert.equal(refreshes, 4)
+    mock.timers.tick(30_000)
+    assert.equal(refreshes, 2)
+    setAuthorizing(true)
   } finally {
     dispose()
   }
   mock.timers.tick(30_000)
-  assert.equal(refreshes, 4)
+  assert.equal(refreshes, 2)
 })

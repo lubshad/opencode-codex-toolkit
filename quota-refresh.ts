@@ -1,8 +1,9 @@
 import { createEffect, onCleanup } from "solid-js"
 
-export function scheduleQuotaRefresh(authorizing: () => boolean, refresh: () => void) {
+export function pollQuotaSignIn(authorizing: () => boolean, refresh: () => void) {
   createEffect(() => {
-    const timer = setInterval(refresh, authorizing() ? 5_000 : 30_000)
+    if (!authorizing()) return
+    const timer = setInterval(refresh, 5_000)
     onCleanup(() => clearInterval(timer))
   })
 }

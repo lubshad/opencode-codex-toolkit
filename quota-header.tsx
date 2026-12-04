@@ -2,7 +2,7 @@ import { Plugin, Slot, Style } from "@opencode/plugin/gui"
 import { createEffect, createSignal, For, getOwner, onCleanup, onMount, runWithOwner, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { accountTransferIpc, setupAccountTransferDesktop } from "./account-transfer-desktop"
-import { scheduleQuotaRefresh } from "./quota-refresh"
+import { pollQuotaSignIn } from "./quota-refresh"
 import { passphraseHint, validPassphrase } from "./transfer-passphrase"
 import { quotaRpc, type QuotaAccount, type QuotaStatus, type ResetWindow, type SignInMethod, type SignInPrompt } from "./quota-rpc"
 import styles from "./quota-header.css?inline"
@@ -95,42 +95,60 @@ export default Plugin.define({
         let current: { refresh(force?: boolean): Promise<void>; owner: NonNullable<ReturnType<typeof getOwner>> } | undefined
         createEffect(() => {
           if (!input.active) return
-          const client = input.session.server.client
+          const { id: sessionID, server } = input.session
+          const { client, data } = server
           const [authorizing, setAuthorizing] = createSignal(false)
-          let loading = false
+          let loading: "all" | "active" | undefined
           let revision = 0
+          let usedOpenAI = false
           const scope = { refresh, owner: getOwner()! }
           current = scope
           setAccounts([])
           setCodexMissing(false)
           setStatus("Loading Codex limits…")
-          onCleanup(input.session.server.data.on("credential.switched", event => {
+          onCleanup(data.on("credential.switched", event => {
             if (event.data.integrationID === "openai") void refresh(true)
           }))
+          onCleanup(data.on("session.execution.started", event => {
+            if (event.data.sessionID === sessionID) usedOpenAI = false
+          }))
+          onCleanup(data.on("session.step.started", event => {
+            if (event.data.sessionID === sessionID && event.data.model.providerID === "openai") usedOpenAI = true
+          }))
+          onCleanup(data.on("session.execution.succeeded", event => {
+            if (event.data.sessionID !== sessionID || !usedOpenAI) return
+            usedOpenAI = false
+            void refresh(false, true)
+          }))
           void refresh()
-          scheduleQuotaRefresh(authorizing, refresh)
+          pollQuotaSignIn(authorizing, refresh)
           onCleanup(() => {
             current = undefined
             if (popover?.matches(":popover-open")) popover.hidePopover()
           })
 
-          async function refresh(force = false) {
-            if (current !== scope || (loading && !force)) return
+          async function refresh(force = false, activeOnly = false) {
+            if (current !== scope || (!force && loading && (loading === "all" || activeOnly))) return
             const request = ++revision
-            loading = true
+            loading = activeOnly ? "active" : "all"
             try {
-              const result = await client.rpc(quotaRpc).status({}) as QuotaStatus
+              const result = await client.rpc(quotaRpc).status(activeOnly ? { activeOnly } : {}) as QuotaStatus
               if (current !== scope || request !== revision) return
+              if (activeOnly) {
+                const [updated] = result.accounts
+                if (updated) setAccounts(account => account.id === updated.id && account.active, updated)
+                return
+              }
               setAccounts(reconcile(result.accounts))
               setCodexMissing(!result.codexAvailable)
               setAuthorizing(result.accounts.some(account => account.state === "authorizing"))
               setStatus(result.accounts.length || !result.codexAvailable ? "" : "No saved ChatGPT accounts")
             } catch {
-              if (current !== scope || request !== revision) return
+              if (current !== scope || request !== revision || activeOnly) return
               setAccounts([])
               setStatus("Codex limits unavailable")
             } finally {
-              if (request === revision) loading = false
+              if (request === revision) loading = undefined
             }
           }
         })

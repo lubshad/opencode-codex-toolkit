@@ -1,4 +1,5 @@
 import type { Plugin } from "@opencode/plugin"
+import type { ResetWindow } from "./quota-rpc"
 
 const provider = { providerID: "openai" }
 const caps = new Set([
@@ -56,8 +57,21 @@ async function earlyCap(response: Response) {
 
 let switching = Promise.resolve()
 type Cooldown = { until: number; known: boolean }
+const minimumHeadroom = 10
 
-export async function setupAccountRotation(ctx: Plugin.Context, send = (request: Request) => fetch(request)) {
+function quotaPriority(windows: ResetWindow[]) {
+  const limiting = windows.flatMap(({ remaining, reset }) => remaining === null ? [] : [{ remaining, reset: reset ?? Infinity }])
+    .sort((a, b) => a.remaining - b.remaining || a.reset - b.reset)[0]
+  const remaining = limiting?.remaining ?? -1
+  const tier = remaining >= minimumHeadroom ? 0 : remaining < 0 ? 1 : 2
+  return { tier, remaining, reset: tier === 0 ? limiting?.reset ?? Infinity : Infinity }
+}
+
+export async function setupAccountRotation(
+  ctx: Plugin.Context,
+  readQuota: (id: string, now: number) => Promise<ResetWindow[]>,
+  send = (request: Request) => fetch(request),
+) {
   const requests = new WeakMap<Request, string>()
 
   async function rotate(id: string, reset: number | undefined, tried: Set<string>) {
@@ -68,6 +82,7 @@ export async function setupAccountRotation(ctx: Plugin.Context, send = (request:
     }
     const result = await ctx.integration.get({ integrationID: "openai" })
     let earliest = Infinity
+    const candidates: { account: typeof result.data.connections[number]; priority: ReturnType<typeof quotaPriority> }[] = []
     for (const account of result.data.connections) {
       if (account.type !== "credential" || account.method !== "oauth" || account.status) continue
       const cooldown = await ctx.storage.get(`quota/${account.id}`) as Cooldown | undefined
@@ -76,6 +91,18 @@ export async function setupAccountRotation(ctx: Plugin.Context, send = (request:
         continue
       }
       if (tried.has(account.id)) continue
+      const windows = await readQuota(account.id, now)
+      const exhausted = windows.filter(window => window.remaining === 0)
+      if (exhausted.length) {
+        const reset = Math.max(...exhausted.map(window => window.reset ?? Infinity))
+        earliest = Math.min(earliest, reset)
+        continue
+      }
+      candidates.push({ account, priority: quotaPriority(windows) })
+    }
+    candidates.sort(({ priority: a }, { priority: b }) =>
+      a.tier - b.tier || a.reset - b.reset || b.remaining - a.remaining)
+    for (const { account } of candidates) {
       const credential = await ctx.integration.connection.resolve(account).catch(() => undefined)
       if (credential?.type !== "oauth" || credential.methodID !== "chatgpt-token-sharing") continue
       const active = await ctx.integration.connection.active("openai")

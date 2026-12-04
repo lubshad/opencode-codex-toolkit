@@ -3,9 +3,12 @@ import { test } from "node:test"
 import type { Plugin } from "@opencode/plugin"
 import type { SessionHooks } from "@opencode/plugin/promise/session"
 import { setupAccountRotation } from "./account-rotation.ts"
+import type { ResetWindow } from "./quota-rpc"
 
-async function setup(send: (request: Request) => Promise<Response> = async () => new Response("ok")) {
-  const accounts = ["first", "second"].map(id => ({ id, type: "credential", method: "oauth" }))
+async function setup(send: (request: Request) => Promise<Response> = async () => new Response("ok"),
+  quota?: Record<string, ResetWindow[]>) {
+  const ids = quota ? ["first", ...Object.keys(quota)] : ["first", "second"]
+  const accounts = ids.map(id => ({ id, type: "credential", method: "oauth" }))
   let active = accounts[0]
   const storage = new Map()
   const hooks = {} as { [K in keyof SessionHooks]: (event: SessionHooks[K]) => Promise<void> }
@@ -31,7 +34,7 @@ async function setup(send: (request: Request) => Promise<Response> = async () =>
         active = accounts.find(account => account.id === credentialID)!
       },
     },
-  } as unknown as Plugin.Context, send)
+  } as unknown as Plugin.Context, async id => quota?.[id] ?? [], send)
 
   const scope = {
     sessionID: "test-session",
@@ -86,6 +89,26 @@ test("preserves HTTP cap rotation and stops when both accounts are capped", asyn
   assert.equal(storage.get("quota/second")?.known, true)
   assert.equal((await request()).request.headers.get("authorization"), "Bearer second")
 })
+
+const window = (remaining: number, hours: number | null): ResetWindow => ({
+  minutes: 300, remaining, reset: hours === null ? null : Date.now() + hours * 3_600_000,
+  observed: Date.now(), source: "Codex CLI",
+})
+
+for (const { name, second, third, expected } of [
+  { name: "the earliest reset of the limiting window", second: [window(99, 1), window(70, 72)], third: [window(70, 2)], expected: "third" },
+  { name: "healthy headroom over an imminent reset", second: [window(1, 1)], third: [window(90, 72)], expected: "third" },
+  { name: "more headroom when reset times are unknown", second: [window(70, null)], third: [window(90, null)], expected: "third" },
+  { name: "an unlinked fallback over an exhausted account", second: [window(0, 1)], third: [], expected: "third" },
+  { name: "the existing order when no readings are available", second: [], third: [], expected: "second" },
+]) {
+  test(`prioritizes ${name}`, async () => {
+    const { fail, request } = await setup(undefined, { second, third })
+    const cap = new Response(JSON.stringify({ error: { code: "usage_limit_reached" } }), { status: 429 })
+    assert.equal((await fail(cap)).responseBody, "ok")
+    assert.equal((await request()).request.headers.get("authorization"), `Bearer ${expected}`)
+  })
+}
 
 test("does not rotate on a generic HTTP 429", async () => {
   const { fail, request, storage } = await setup()

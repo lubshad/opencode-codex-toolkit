@@ -2,7 +2,7 @@ import type { Plugin } from "@opencode/plugin"
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { decryptTransfer, encryptTransfer, transferCredential } from "./account-transfer"
-import { consumeResetCredit, isCodexAvailable, loginProfile, readProfile } from "./codex-quota"
+import { consumeResetCredit, isCodexAvailable, loginProfile, readProfile, type ProfileReading } from "./codex-quota"
 import { profileName, profilesDirectory } from "./profile-cleanup"
 import { quotaRpc, type QuotaAccount, type SignInMethod, type SignInPrompt } from "./quota-rpc"
 
@@ -15,14 +15,33 @@ const attempts = new Map<string, {
 const loginErrors = new Set<string>()
 const redeeming = new Set<string>()
 const transferring = new Set<string>()
-const cache = new Map<string, { expires: number; reading: ReturnType<typeof readProfile> }>()
+const quotaCacheMs = 300_000
+const cache = new Map<string, {
+  expires: number
+  reading: ReturnType<typeof readProfile>
+  profile?: ProfileReading | null
+}>()
 function reading(id: string) {
   const saved = cache.get(id)
   if (saved && Date.now() < saved.expires) return saved.reading
-  const pending = readProfile(id)
-  cache.set(id, { expires: Date.now() + 300_000, reading: pending })
-  void pending.catch(() => { if (cache.get(id)?.reading === pending) cache.delete(id) })
-  return pending
+  const entry = { expires: Date.now() + quotaCacheMs, reading: readProfile(id), profile: saved?.profile }
+  cache.set(id, entry)
+  void entry.reading.then(profile => {
+    entry.profile = profile
+  }, () => {
+    if (cache.get(id) === entry) cache.delete(id)
+  })
+  return entry.reading
+}
+
+export async function cachedQuotaWindows(ctx: Plugin.Context, id: string, now: number) {
+  const entry = cache.get(id)
+  const profile = entry?.profile
+  if (!entry || !profile || profile.unavailable) return []
+  if (profile.identity !== await ctx.storage.get(`profile/${id}`) || cache.get(id) !== entry) return []
+  // A dated reading can guide rotation until its window resets. An undated
+  // reading is only useful during the normal cache lifetime.
+  return profile.windows.filter(window => now < (window.reset ?? window.observed + quotaCacheMs))
 }
 
 export async function setupQuotaStatus(ctx: Plugin.Context) {
@@ -75,11 +94,14 @@ export async function setupQuotaStatus(ctx: Plugin.Context) {
       const [available, active] = await Promise.all([accounts(), ctx.integration.connection.active("openai")])
       return quotaAccounts(available, active?.type === "credential" ? active.id : undefined, true)
     },
-    status: async () => {
+    status: async input => {
+      const { activeOnly } = input as { activeOnly?: boolean }
       const [available, active, codexAvailable] = await Promise.all([
         accounts(), ctx.integration.connection.active("openai"), isCodexAvailable(),
       ])
-      return { codexAvailable, accounts: await quotaAccounts(available, active?.type === "credential" ? active.id : undefined, codexAvailable) }
+      const activeID = active?.type === "credential" ? active.id : undefined
+      const selected = activeOnly ? available.filter(account => account.id === activeID) : available
+      return { codexAvailable, accounts: await quotaAccounts(selected, activeID, codexAvailable) }
     },
     switchAccount: async input => {
       const id = await credential(input)
