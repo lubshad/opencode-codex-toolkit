@@ -110,11 +110,12 @@
 .codex-usage-credits { margin-top: 4px; }
 .codex-usage p { margin: 0; }
 
-.codex-usage-status {
-  display: flex;
-  align-items: center;
+.codex-login-remote summary { cursor: pointer; }
+.codex-login-remote p { margin-block: 8px 12px; }
+.codex-login-remote label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
-  margin-top: 8px;
 }
 .codex-passphrase-fields, .codex-passphrase-fields label {
   display: grid;

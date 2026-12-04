@@ -30,7 +30,7 @@ test("one browser credential serves quota, transfers, credit resets and images w
     assert.equal(headers.get("chatgpt-account-id"), "workspace")
     assert.equal(init.redirect, "error")
     const path = new URL(url).pathname
-    if (path.endsWith("/usage")) return Response.json({ account_id: "workspace", email: "owner@example.test",
+    if (path.endsWith("/usage")) return Response.json({ account_id: "workspace", email: "owner@example.test", plan_type: "plus",
       rate_limit: { allowed: true, limit_reached: false, primary_window: { limit_window_seconds: 18000, used_percent: 10 } },
       credits: { has_credits: credits, unlimited: false }, spend_control: { reached: false },
       rate_limit_reset_credits: { available_count: 1 } })
@@ -56,6 +56,8 @@ test("one browser credential serves quota, transfers, credit resets and images w
     } as unknown as Plugin.Context)
     const [ready, old] = (await handlers.status({})).accounts
     assert.equal(ready.state, "ready")
+    assert.equal(ready.summary, "owner@example.test · plus")
+    assert.match(ready.description, /workspace/)
     assert.equal(ready.windows[0].remaining, 90)
     assert.equal(old.state, "reconnect")
     assert.equal(old.replacementID, undefined)

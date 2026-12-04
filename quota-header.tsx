@@ -74,8 +74,6 @@ export default Plugin.define({
         let popoverRevision = 0
         const [accounts, setAccounts] = createStore<QuotaAccount[]>([])
         const [status, setStatus] = createSignal("Loading Codex limits…")
-        const [attempt, setAttempt] = createSignal<{ attemptID: string; url: string; paste?: boolean }>()
-        const [callback, setCallback] = createSignal("")
         const [loginBusy, setLoginBusy] = createSignal(false)
         const [pending, setPending] = createSignal<Record<string, "credit" | undefined>>({})
         const [feedback, setFeedback] = createSignal<Record<string, string | undefined>>({})
@@ -105,8 +103,6 @@ export default Plugin.define({
           const scope = { refresh, owner: getOwner()! }
           current = scope
           setAccounts([])
-          setAttempt(undefined)
-          setCallback("")
           setStatus("Loading Codex limits…")
           onCleanup(data.on("credential.switched", event => {
             if (event.data.integrationID === "openai") void refresh(true)
@@ -123,20 +119,6 @@ export default Plugin.define({
             void refresh(false, true)
           }))
           void refresh()
-          pollQuotaSignIn(() => !!attempt(), async () => {
-            const login = attempt()
-            if (!login) return
-            try {
-              const { data } = await client.integration.oauth.status({ integrationID: "openai", attemptID: login.attemptID })
-              if (current !== scope || attempt() !== login || data.status === "pending") return
-              setAttempt(undefined)
-              setCallback("")
-              setTransferStatus(data.status === "complete" ? "Signed in. Check the account and workspace below." : "Sign-in did not complete. Try again.")
-              await refresh(true)
-            } catch {
-              if (current === scope && attempt() === login) setTransferStatus("Could not check sign-in. Cancel and retry if it has expired.")
-            }
-          })
           onCleanup(() => {
             current = undefined
             if (popover?.matches(":popover-open")) popover.hidePopover()
@@ -222,36 +204,100 @@ export default Plugin.define({
           })
         }
 
-        async function startLogin(account?: QuotaAccount) {
+        function startLogin(account?: QuotaAccount) {
           const scope = current
-          if (!scope || attempt() || loginBusy()) return
-          setLoginBusy(true)
-          setTransferStatus("")
-          try {
-            const { data } = await input.session.server.client.integration.oauth.connect({ integrationID: "openai",
-              methodID: "chatgpt-browser", ...(account ? { label: `${account.label} (browser)` } : {}) })
-            if (current !== scope) return
-            setAttempt(data)
-            setCallback("")
-            ctx.system.openExternal(data.url)
-          } catch { setTransferStatus("Could not start browser sign-in. Try again.") }
-          finally { setLoginBusy(false) }
-        }
-
-        async function finishLogin(cancel: boolean) {
-          const login = attempt()
-          if (!login || loginBusy()) return
+          if (!scope || loginBusy()) return
           const oauth = input.session.server.client.integration.oauth
-          const ref = { integrationID: "openai", attemptID: login.attemptID }
-          setLoginBusy(true)
-          try {
-            if (cancel) {
-              await oauth.cancel(ref)
-              setAttempt(undefined)
-            } else await oauth.complete({ ...ref, code: callback().trim() })
-            setCallback("")
-          } catch { setTransferStatus("Could not complete that action. Check the sign-in and try again.") }
-          finally { setLoginBusy(false) }
+          const integrationID = "openai"
+          popover.hidePopover()
+          runWithOwner(scope.owner, () => ctx.dialogs.open(dialog => {
+            const [attempt, setAttempt] = createSignal<{ attemptID: string; url: string; paste?: boolean }>()
+            const [callback, setCallback] = createSignal("")
+            const [busy, setBusy] = createSignal(false)
+            const [error, setError] = createSignal("")
+            let dismissed = false
+            let checking = false
+            const active = () => !dismissed && current === scope
+            const cancel = (attemptID: string) => void oauth.cancel({ integrationID, attemptID }).catch(() => {})
+            onCleanup(() => {
+              dismissed = true
+              const login = attempt()
+              if (login) cancel(login.attemptID)
+              setCallback("")
+            })
+
+            async function connect() {
+              if (!active() || busy() || attempt()) return
+              setBusy(true)
+              setError("")
+              try {
+                const { data } = await oauth.connect({ integrationID, methodID: "chatgpt-browser",
+                  ...(account ? { label: `${account.label} (browser)` } : {}) })
+                if (!active()) return cancel(data.attemptID)
+                setAttempt(data)
+                ctx.system.openExternal(data.url)
+              } catch {
+                if (active()) setError("Could not open browser sign-in. Try again.")
+              } finally { setBusy(false) }
+            }
+            onMount(() => void connect())
+            async function checkStatus() {
+              const login = attempt()
+              if (!login || checking || !active()) return
+              checking = true
+              try {
+                const { data } = await oauth.status({ integrationID, attemptID: login.attemptID })
+                if (!active() || attempt() !== login || data.status === "pending") return
+                setAttempt(undefined)
+                setCallback("")
+                if (data.status !== "complete") {
+                  setError("Sign-in did not complete. Try again.")
+                  return
+                }
+                dialog.close()
+                ctx.toast.show({ variant: "success", title: account ? "Account reconnected" : "Account added" })
+                void scope.refresh(true)
+              } catch {
+                if (active()) setError("Could not check sign-in. Close and retry if it has expired.")
+              } finally { checking = false }
+            }
+            pollQuotaSignIn(() => !!attempt(), () => void checkStatus())
+            async function submit() {
+              const login = attempt()
+              if (!login?.paste || !callback().trim() || busy()) return
+              setBusy(true)
+              setError("")
+              try {
+                await oauth.complete({ integrationID, attemptID: login.attemptID, code: callback().trim() })
+                setCallback("")
+                await checkStatus()
+              } catch {
+                if (active() && attempt() === login) setError("Could not finish sign-in. Check the full redirect URL and try again.")
+              } finally { setBusy(false) }
+            }
+            return <ui.Dialog title="Connect › OpenAI"
+              description="Your browser opens so you can sign in to OpenAI. Come back here when you are done."
+              footer={<Show when={attempt()} fallback={<ui.Button disabled={busy()} onClick={() => void connect()}>
+                {busy() ? "Opening browser…" : "Try again"}
+              </ui.Button>}>{login => <>
+                <ui.Button variant="ghost" onClick={() => ctx.system.openExternal(login().url)}>Open browser</ui.Button>
+                <ui.Button disabled={!callback().trim() || busy()} busy={busy() || !callback().trim()} onClick={() => void submit()}>
+                  {callback().trim() ? "Submit redirect URL" : "Waiting for authorization"}
+                </ui.Button>
+              </>}</Show>}>
+              <Show when={attempt()?.paste}>
+                <details class="codex-login-remote">
+                  <summary>Signing in from another device?</summary>
+                  <p>If your browser can’t reach the machine running OpenCode, paste the full URL it was redirected to.</p>
+                  <label>Redirect URL
+                    <ui.TextInput label="Redirect URL" type="url" size="large" placeholder="http://localhost:1457/auth/callback?code=…"
+                      value={callback()} disabled={busy()} onInput={value => { setCallback(value); setError("") }} onSubmit={() => void submit()} />
+                  </label>
+                </details>
+              </Show>
+              <Show when={error()}><p role="alert">{error()}</p></Show>
+            </ui.Dialog>
+          }))
         }
 
         async function retire(account: QuotaAccount) {
@@ -434,20 +480,11 @@ export default Plugin.define({
             <section ref={popover} popover="auto" aria-label="Codex Usage" class="codex-usage" on:beforetoggle={onPopoverToggle}>
               <div class="codex-usage-row">
                 <h2>Codex Usage</h2>
-                <ui.Button variant="contrast" size="small" disabled={!!attempt() || loginBusy()} onClick={() => void startLogin()}>Add account</ui.Button>
+                <ui.Button variant="contrast" size="small" disabled={loginBusy()} onClick={() => startLogin()}>Add account</ui.Button>
                 <ui.Button variant="ghost" size="small" disabled={transferBusy()} onClick={() => void transferAccount()}>
                   Import account
                 </ui.Button>
               </div>
-              <Show when={attempt()}>{login => <div class="codex-usage-status">
-                <p>Waiting for Codex browser sign-in…</p>
-                <ui.Button size="small" onClick={() => ctx.system.openExternal(login().url)}>Reopen browser</ui.Button>
-                <ui.Button size="small" disabled={loginBusy()} onClick={() => void finishLogin(true)}>Cancel</ui.Button>
-                <Show when={login().paste}>
-                  <ui.TextInput label="Callback URL (remote server)" value={callback()} onInput={setCallback} />
-                  <ui.Button size="small" disabled={!callback().trim() || loginBusy()} onClick={() => void finishLogin(false)}>Submit callback URL</ui.Button>
-                </Show>
-              </div>}</Show>
               <Show when={transferStatus()}><p role="status">{transferStatus()}</p></Show>
               <For each={accounts}>
                 {account => {
@@ -480,9 +517,9 @@ export default Plugin.define({
                           </Show>
                         </div>
                       </div>
-                      <Show when={account.description}><small>{account.description}</small></Show>
+                      <Show when={account.summary ?? account.description}>{text => <small>{text()}</small>}</Show>
                       <Show when={account.state !== "ready"}>
-                        <ui.Button size="small" disabled={loginBusy() || !!attempt()} onClick={() => void startLogin(account)}>Reconnect</ui.Button>
+                        <ui.Button size="small" disabled={loginBusy()} onClick={() => startLogin(account)}>Reconnect</ui.Button>
                       </Show>
                       <Show when={account.replacementID}>
                         <ui.Button size="small" disabled={loginBusy()} onClick={() => void retire({ ...account })}>Verify and replace old sign-in</ui.Button>

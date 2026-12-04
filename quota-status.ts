@@ -52,8 +52,8 @@ export async function setupQuotaStatus(ctx: Plugin.Context) {
         return { ...row, identity, description: "Reconnect with Codex browser (legacy)." }
       }
       try {
-        const { identity, description, windows, resetCredits } = await reading(account.id, login)
-        return { ...row, identity, description, windows, resetCredits, state: "ready" }
+        const { identity, description, summary, windows, resetCredits } = await reading(account.id, login)
+        return { ...row, identity, description, summary, windows, resetCredits, state: "ready" }
       } catch {
         return { ...row, state: "unavailable", description: "Could not verify usage. Retry or reconnect." }
       }
