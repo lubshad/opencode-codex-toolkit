@@ -42,6 +42,14 @@
 .codex-usage h2 { font-size: 14px; }
 .codex-usage h3 { font-size: inherit; }
 
+.codex-usage-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
 .codex-usage-account {
   display: grid;
   justify-items: start;
