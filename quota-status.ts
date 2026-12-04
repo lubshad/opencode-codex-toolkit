@@ -1,8 +1,9 @@
 import type { Plugin } from "@opencode/plugin"
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { decryptTransfer, encryptTransfer, transferCredential } from "./account-transfer"
+import { decryptTransfer, encryptTransfer, transferCodexAuth, transferCredential } from "./account-transfer"
 import { consumeResetCredit, isCodexAvailable, loginProfile, readProfile, type ProfileReading } from "./codex-quota"
+import { exportErrors, type ExportError } from "./export-errors"
 import { profileName, profilesDirectory } from "./profile-cleanup"
 import { quotaRpc, type QuotaAccount, type SignInMethod, type SignInPrompt } from "./quota-rpc"
 
@@ -166,20 +167,29 @@ export async function setupQuotaStatus(ctx: Plugin.Context) {
       await ctx.storage.set(`profile/${id}`, profile.identity)
       return {}
     },
-    exportAccount: async input => {
+    exportAccount: async (input, context) => {
       const { id, passphrase } = input as { id: string; passphrase: string }
+      const failed = (reason: ExportError) => context.error("export_failed", exportErrors[reason], { reason })
+      if (attempts.has(id) || redeeming.has(id) || transferring.has(id)) return failed("busy")
       return transfer(id, async () => {
+        const saved = await connection(id).catch(() => undefined)
+        if (!saved) return failed("credential")
+        let profile: ProfileReading | null
+        let codex: ReturnType<typeof transferCodexAuth>
         try {
-          const { label, value } = await connection(id)
-          const profile = await readProfile(id)
-          if (!profile || await ctx.storage.get(`profile/${id}`) !== profile.identity) throw new Error("Unconfirmed profile.")
+          profile = await readProfile(id)
+          if (!profile || await ctx.storage.get(`profile/${id}`) !== profile.identity) return failed("profile")
           const auth = await readFile(join(profilesDirectory, profileName(id), "auth.json"), "utf8")
+          codex = transferCodexAuth(JSON.parse(auth))
+        } catch {
+          return failed("profile")
+        }
+        try {
           return { bundle: await encryptTransfer({
-            label, sourceID: id, credential: value, codex: JSON.parse(auth), identity: profile.identity,
+            label: saved.label, sourceID: id, credential: saved.value, codex, identity: profile.identity,
           }, passphrase) }
         } catch {
-          // Never propagate parser errors or credential values through RPC failures.
-          throw new Error("Could not export this linked ChatGPT account.")
+          return failed("backup")
         }
       })
     },

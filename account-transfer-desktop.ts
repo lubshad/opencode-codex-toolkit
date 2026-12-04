@@ -6,6 +6,7 @@ import { Ipc } from "@opencode/plugin/gui"
 import type { MainContext } from "@opencode/plugin/gui/main"
 import { OpenCode } from "@opencode/client"
 import { decryptTransfer, transferLimit } from "./account-transfer"
+import { exportErrors, type ExportError } from "./export-errors"
 import { quotaRpc, type QuotaAccount } from "./quota-rpc"
 
 const result = Schema.Literals(["cancelled", "exported", "imported", "relink"])
@@ -61,7 +62,13 @@ export function setupAccountTransferDesktop(ctx: MainContext) {
       if (file.canceled || !file.filePath) return "cancelled"
       caller.signal.throwIfAborted()
       const { bundle } = await server.rpc(quotaRpc).exportAccount({ id, passphrase }, { signal: caller.signal })
-        .catch(() => { throw new Error("Could not export this linked ChatGPT account.") }) as { bundle: string }
+        .catch((error: { type?: unknown; data?: { reason?: unknown } } | null) => {
+          const reason = error?.data?.reason
+          if (error?.type === "export_failed" && typeof reason === "string" && Object.hasOwn(exportErrors, reason)) {
+            throw new Error(exportErrors[reason as ExportError])
+          }
+          throw new Error("Could not export this linked ChatGPT account.")
+        }) as { bundle: string }
       const temporary = `${file.filePath}.${randomUUID()}.tmp`
       try {
         await writeFile(temporary, bundle, { flag: "wx", mode: 0o600 })

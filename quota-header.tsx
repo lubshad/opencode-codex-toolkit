@@ -2,6 +2,7 @@ import { Plugin, Slot, Style } from "@opencode/plugin/gui"
 import { createEffect, createSignal, For, getOwner, onCleanup, onMount, runWithOwner, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { accountTransferIpc, setupAccountTransferDesktop } from "./account-transfer-desktop"
+import { exportErrors } from "./export-errors"
 import { pollQuotaSignIn } from "./quota-refresh"
 import { passphraseHint, validPassphrase } from "./transfer-passphrase"
 import { quotaRpc, type QuotaAccount, type QuotaStatus, type ResetWindow, type SignInMethod, type SignInPrompt } from "./quota-rpc"
@@ -366,6 +367,7 @@ export default Plugin.define({
           } catch (error) {
             const message = error instanceof Error ? error.message : ""
             const friendly = [
+              ...Object.values(exportErrors),
               "Account transfer requires HTTPS or a local connection.",
               "Could not save the backup. Choose a new file in a writable folder.",
               "Could not open the backup. Check the file and passphrase.",

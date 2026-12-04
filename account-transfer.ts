@@ -8,13 +8,15 @@ const derive = promisify(scrypt) as (password: string, salt: Buffer, length: num
 
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value)
 const text = (value: unknown): value is string => typeof value === "string" && value.length > 0
+const chatGPTMethod = (value: unknown) =>
+  value === "chatgpt-token-sharing" || value === "chatgpt-browser" || value === "chatgpt-headless"
 
 export function transferCredential(value: unknown) {
-  if (!object(value) || value.type !== "oauth" || value.methodID !== "chatgpt-token-sharing" ||
+  if (!object(value) || value.type !== "oauth" || !chatGPTMethod(value.methodID) ||
     !text(value.access) || !text(value.refresh) || typeof value.expires !== "number" ||
     !Number.isSafeInteger(value.expires) || value.expires < 0) throw new Error("Unsupported OpenCode sign-in.")
   return {
-    type: "oauth" as const, methodID: "chatgpt-token-sharing" as const,
+    type: "oauth" as const, methodID: value.methodID,
     access: value.access, refresh: value.refresh, expires: value.expires,
     ...(object(value.metadata) ? { metadata: value.metadata } : {}),
   }

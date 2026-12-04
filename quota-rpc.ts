@@ -100,6 +100,12 @@ export const quotaRpc = Rpc.define({
       input: { type: "object", required: ["id", "passphrase"], additionalProperties: false,
         properties: { id: { type: "string" }, passphrase } },
       output: { type: "object", required: ["bundle"], properties: { bundle } },
+      errors: {
+        export_failed: {
+          type: "object", required: ["reason"], additionalProperties: false,
+          properties: { reason: { enum: ["busy", "credential", "profile", "backup"] } },
+        },
+      },
     },
     restoreProfile: {
       input: { type: "object", required: ["id", "passphrase", "bundle"], additionalProperties: false,
