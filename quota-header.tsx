@@ -5,7 +5,7 @@ import { accountTransferIpc, setupAccountTransferDesktop } from "./account-trans
 import { exportErrors } from "./export-errors"
 import { pollQuotaSignIn } from "./quota-refresh"
 import { passphraseHint, validPassphrase } from "./transfer-passphrase"
-import { quotaRpc, type QuotaAccount, type QuotaStatus, type ResetWindow, type SignInMethod, type SignInPrompt } from "./quota-rpc"
+import { quotaRpc, type QuotaAccount, type QuotaStatus, type ResetWindow } from "./quota-rpc"
 import styles from "./quota-header.css?inline"
 
 function weeklyWindow(account?: QuotaAccount) {
@@ -74,10 +74,11 @@ export default Plugin.define({
         let popoverRevision = 0
         const [accounts, setAccounts] = createStore<QuotaAccount[]>([])
         const [status, setStatus] = createSignal("Loading Codex limits…")
-        const [codexMissing, setCodexMissing] = createSignal(false)
-        const [pending, setPending] = createSignal<Record<string, "sign-in" | "credit" | undefined>>({})
+        const [attempt, setAttempt] = createSignal<{ attemptID: string; url: string; paste?: boolean }>()
+        const [callback, setCallback] = createSignal("")
+        const [loginBusy, setLoginBusy] = createSignal(false)
+        const [pending, setPending] = createSignal<Record<string, "credit" | undefined>>({})
         const [feedback, setFeedback] = createSignal<Record<string, string | undefined>>({})
-        const [prompts, setPrompts] = createSignal<Record<string, SignInPrompt | undefined>>({})
         const [transferBusy, setTransferBusy] = createSignal(false)
         const [switching, setSwitching] = createSignal<string>()
         const [transferStatus, setTransferStatus] = createSignal("")
@@ -98,14 +99,14 @@ export default Plugin.define({
           if (!input.active) return
           const { id: sessionID, server } = input.session
           const { client, data } = server
-          const [authorizing, setAuthorizing] = createSignal(false)
           let loading: "all" | "active" | undefined
           let revision = 0
           let usedOpenAI = false
           const scope = { refresh, owner: getOwner()! }
           current = scope
           setAccounts([])
-          setCodexMissing(false)
+          setAttempt(undefined)
+          setCallback("")
           setStatus("Loading Codex limits…")
           onCleanup(data.on("credential.switched", event => {
             if (event.data.integrationID === "openai") void refresh(true)
@@ -122,7 +123,20 @@ export default Plugin.define({
             void refresh(false, true)
           }))
           void refresh()
-          pollQuotaSignIn(authorizing, refresh)
+          pollQuotaSignIn(() => !!attempt(), async () => {
+            const login = attempt()
+            if (!login) return
+            try {
+              const { data } = await client.integration.oauth.status({ integrationID: "openai", attemptID: login.attemptID })
+              if (current !== scope || attempt() !== login || data.status === "pending") return
+              setAttempt(undefined)
+              setCallback("")
+              setTransferStatus(data.status === "complete" ? "Signed in. Check the account and workspace below." : "Sign-in did not complete. Try again.")
+              await refresh(true)
+            } catch {
+              if (current === scope && attempt() === login) setTransferStatus("Could not check sign-in. Cancel and retry if it has expired.")
+            }
+          })
           onCleanup(() => {
             current = undefined
             if (popover?.matches(":popover-open")) popover.hidePopover()
@@ -141,9 +155,7 @@ export default Plugin.define({
                 return
               }
               setAccounts(reconcile(result.accounts))
-              setCodexMissing(!result.codexAvailable)
-              setAuthorizing(result.accounts.some(account => account.state === "authorizing"))
-              setStatus(result.accounts.length || !result.codexAvailable ? "" : "No saved ChatGPT accounts")
+              setStatus(result.accounts.length ? "" : "No saved ChatGPT accounts")
             } catch {
               if (current !== scope || request !== revision || activeOnly) return
               setAccounts([])
@@ -210,37 +222,62 @@ export default Plugin.define({
           })
         }
 
-        async function updateSignIn(account: QuotaAccount, method?: SignInMethod) {
-          const revision = popoverRevision
-          if (pending()[account.id]) return
+        async function startLogin(account?: QuotaAccount) {
           const scope = current
-          if (!scope) return
-          const rpc = input.session.server.client.rpc(quotaRpc)
-          setPending(previous => ({ ...previous, [account.id]: "sign-in" }))
-          setFeedback(previous => ({ ...previous, [account.id]: undefined }))
+          if (!scope || attempt() || loginBusy()) return
+          setLoginBusy(true)
+          setTransferStatus("")
           try {
-            if (!method) {
-              await rpc.confirm({ id: account.id, identity: account.identity })
-              setPrompts(previous => ({ ...previous, [account.id]: undefined }))
-            } else {
-              setPrompts(previous => ({ ...previous, [account.id]: undefined }))
-              const prompt = await rpc.connect({ id: account.id, method }) as SignInPrompt
-              if (current !== scope) return
-              setPrompts(previous => ({ ...previous, [account.id]: prompt }))
-              if (prompt.method === "browser") ctx.system.openExternal(prompt.url)
-            }
-          } catch {
-            if (revision !== popoverRevision || current !== scope) return
-            setFeedback(previous => ({
-              ...previous,
-              [account.id]: method === "browser"
-                ? "Could not open browser sign-in. Try again or use a device code."
-                : "Could not update Codex sign-in. Try again.",
-            }))
-          } finally {
-            await scope.refresh(true)
-            setPending(previous => ({ ...previous, [account.id]: undefined }))
-          }
+            const { data } = await input.session.server.client.integration.oauth.connect({ integrationID: "openai",
+              methodID: "chatgpt-browser", ...(account ? { label: `${account.label} (browser)` } : {}) })
+            if (current !== scope) return
+            setAttempt(data)
+            setCallback("")
+            ctx.system.openExternal(data.url)
+          } catch { setTransferStatus("Could not start browser sign-in. Try again.") }
+          finally { setLoginBusy(false) }
+        }
+
+        async function finishLogin(cancel: boolean) {
+          const login = attempt()
+          if (!login || loginBusy()) return
+          const oauth = input.session.server.client.integration.oauth
+          const ref = { integrationID: "openai", attemptID: login.attemptID }
+          setLoginBusy(true)
+          try {
+            if (cancel) {
+              await oauth.cancel(ref)
+              setAttempt(undefined)
+            } else await oauth.complete({ ...ref, code: callback().trim() })
+            setCallback("")
+          } catch { setTransferStatus("Could not complete that action. Check the sign-in and try again.") }
+          finally { setLoginBusy(false) }
+        }
+
+        async function retire(account: QuotaAccount) {
+          const scope = current
+          const candidate = accounts.find(row => row.id === account.replacementID)
+          if (!scope || !candidate || loginBusy()) return
+          const replacement = { ...candidate }
+          const { client } = input.session.server
+          popover.hidePopover()
+          const confirmed = await runWithOwner(scope.owner, () => ctx.dialogs.confirm({ title: `Replace ${account.label}?`,
+            description: `Keep ${replacement.description} and remove the old ${account.label} sign-in.`, confirm: "Replace sign-in", danger: true }))
+          if (current !== scope) return
+          if (!popover.matches(":popover-open")) trigger.querySelector("button")?.click()
+          if (!confirmed) return
+          setLoginBusy(true)
+          try {
+            const latest = await client.rpc(quotaRpc).accounts({}) as QuotaAccount[]
+            const old = latest.find(row => row.id === account.id)
+            if (!old || old.replacementID !== replacement.id || !latest.some(row => row.id === replacement.id && row.identity === replacement.identity))
+              throw new Error("Replacement changed")
+            await client.credential.update({ credentialID: replacement.id, label: old.label })
+            if (old.active) await client.credential.activate({ credentialID: replacement.id })
+            await client.credential.remove({ credentialID: old.id })
+            setTransferStatus("Old sign-in replaced.")
+          } catch { setTransferStatus("Could not finish replacement. Check both accounts and retry.") }
+          finally { setLoginBusy(false); await scope.refresh(true) }
         }
 
         async function useCredit(account: QuotaAccount) {
@@ -335,7 +372,7 @@ export default Plugin.define({
                   }
                 }
                 return <ui.Dialog title={account ? "Protect the account backup" : "Unlock account backup"}
-                  description={account ? `The backup for ${account.label} contains live ChatGPT and Codex sign-ins.` : "Enter the backup passphrase. The imported account will be selected for chat across this server’s sessions."}
+                  description={account ? `The backup for ${account.label} contains a live Codex browser sign-in.` : "Enter the backup passphrase. The imported account will be selected for chat across this server’s sessions."}
                   footer={<>
                     <ui.Button disabled={busy()} onClick={dialog.close}>Cancel</ui.Button>
                     <ui.Button variant="contrast" busy={busy()} onClick={() => void submit()}>{account ? "Choose save location" : "Import account"}</ui.Button>
@@ -361,8 +398,8 @@ export default Plugin.define({
             }))
             if (current !== scope) return
             if (result === "exported") setTransferStatus("Encrypted account backup saved.")
-            if (result === "imported") setTransferStatus("Account imported and selected for chat. Verify the email and workspace, then confirm the Codex profile. If chat reports an invalidated token, sign in again through OpenCode.")
-            if (result === "relink") setTransferStatus("Account imported and selected for chat. Sign in again to link the Codex profile. If chat reports an invalidated token, sign in again through OpenCode.")
+            if (result === "imported") setTransferStatus("Browser account imported and selected for chat.")
+            if (result === "relink") setTransferStatus("Older account imported. Reconnect it with Codex browser (legacy) to use it.")
             if (!account && result !== "cancelled") await scope.refresh(true)
           } catch (error) {
             const message = error instanceof Error ? error.message : ""
@@ -397,33 +434,26 @@ export default Plugin.define({
             <section ref={popover} popover="auto" aria-label="Codex Usage" class="codex-usage" on:beforetoggle={onPopoverToggle}>
               <div class="codex-usage-row">
                 <h2>Codex Usage</h2>
-                <ui.Button variant="ghost" size="small" disabled={transferBusy() || codexMissing()} onClick={() => void transferAccount()}>
+                <ui.Button variant="contrast" size="small" disabled={!!attempt() || loginBusy()} onClick={() => void startLogin()}>Add account</ui.Button>
+                <ui.Button variant="ghost" size="small" disabled={transferBusy()} onClick={() => void transferAccount()}>
                   Import account
                 </ui.Button>
               </div>
-              <Show when={codexMissing()}>
-                <div class="codex-usage-status">
-                  <div>
-                    <p role="status"><strong>Codex CLI not found</strong></p>
-                    <p>On the machine running the OpenCode server, run <code>npm install -g @openai/codex</code>. Make sure <code>codex</code> is on the server’s PATH, then reopen this menu.</p>
-                    <ui.Button variant="ghost" size="small" onClick={() => ctx.system.openExternal("https://developers.openai.com/codex/cli/#getting-started")}>
-                      Official installation guide
-                    </ui.Button>
-                  </div>
-                </div>
-              </Show>
+              <Show when={attempt()}>{login => <div class="codex-usage-status">
+                <p>Waiting for Codex browser sign-in…</p>
+                <ui.Button size="small" onClick={() => ctx.system.openExternal(login().url)}>Reopen browser</ui.Button>
+                <ui.Button size="small" disabled={loginBusy()} onClick={() => void finishLogin(true)}>Cancel</ui.Button>
+                <Show when={login().paste}>
+                  <ui.TextInput label="Callback URL (remote server)" value={callback()} onInput={setCallback} />
+                  <ui.Button size="small" disabled={!callback().trim() || loginBusy()} onClick={() => void finishLogin(false)}>Submit callback URL</ui.Button>
+                </Show>
+              </div>}</Show>
               <Show when={transferStatus()}><p role="status">{transferStatus()}</p></Show>
               <For each={accounts}>
                 {account => {
                   const id = account.id
                   const weekly = () => weeklyWindow(account)
                   const short = () => shortWindow(account)
-                  const prompt = () => account.state === "authorizing" ? prompts()[id] : undefined
-                  const devicePrompt = () => {
-                    const signIn = prompt()
-                    return signIn?.method === "device" ? signIn : undefined
-                  }
-                  const signingIn = () => pending()[id] === "sign-in"
                   return (
                     <div class="codex-usage-account">
                       <div class="codex-usage-row">
@@ -431,7 +461,7 @@ export default Plugin.define({
                         <div class="codex-usage-account-actions">
                           <Show when={account.active}><small>Active</small></Show>
                           <Show when={switching() === id}><small role="status">Switching…</small></Show>
-                          <Show when={!account.active || account.state === "linked"}>
+                          <Show when={account.state === "ready"}>
                             <details class="codex-usage-account-menu" name={accountMenuGroup}>
                               <summary aria-label={`Actions for ${account.label}`}>⋯</summary>
                               <div class="codex-usage-menu-items">
@@ -441,55 +471,23 @@ export default Plugin.define({
                                     void switchAccount(account)
                                   }}>Switch to this account</ui.Button>
                                 </Show>
-                                <Show when={account.state === "linked"}>
-                                  <ui.Button variant="ghost" size="small" disabled={transferBusy()} onClick={event => {
-                                    closeAccountMenu(event)
-                                    void transferAccount({ ...account })
-                                  }}>Export account with Codex profile</ui.Button>
-                                </Show>
+                                <ui.Button variant="ghost" size="small" disabled={transferBusy()} onClick={event => {
+                                  closeAccountMenu(event)
+                                  void transferAccount({ ...account })
+                                }}>Export account</ui.Button>
                               </div>
                             </details>
                           </Show>
                         </div>
                       </div>
                       <Show when={account.description}><small>{account.description}</small></Show>
-                       <Show when={account.state === "confirm"}>
-                         <ui.Button size="small" busy={signingIn()} onClick={() => void updateSignIn(account)}>
-                           Confirm account
-                         </ui.Button>
-                       </Show>
-                       <Show when={["connect", "reconnect", "authorizing"].includes(account.state)}>
-                         <div class="codex-usage-row">
-                           <ui.Button size="small" variant="contrast" disabled={signingIn()} onClick={() => void updateSignIn(account, "browser")}>
-                             {prompt()?.method === "browser" ? "Reopen browser sign-in" : "Sign in with browser"}
-                           </ui.Button>
-                           <Show when={!devicePrompt()}>
-                             <ui.Button size="small" variant="ghost" disabled={signingIn()} onClick={() => void updateSignIn(account, "device")}>
-                               {prompt()?.method === "browser" ? "Switch to device code" : "Use a device code"}
-                             </ui.Button>
-                           </Show>
-                         </div>
-                         <Show when={!devicePrompt()}>
-                           <small>Link your Codex profile. If your OpenCode server is remote, use a device code.</small>
-                         </Show>
-                       </Show>
-                       <Show when={signingIn() && account.state !== "confirm"}>
-                         <small role="status">Starting Codex sign-in…</small>
-                       </Show>
-                       <Show when={account.state === "authorizing" && !signingIn()}>
-                         <small role="status">Waiting for Codex sign-in to complete…</small>
-                       </Show>
-                       <Show when={devicePrompt()}>
-                        {signIn => (
-                          <div class="codex-usage-row">
-                            <ui.Button size="small" variant="ghost" onClick={() => ctx.system.openExternal(signIn().url)}>
-                              Open device sign-in
-                            </ui.Button>
-                            <span>Code: <code>{signIn().code}</code></span>
-                          </div>
-                        )}
+                      <Show when={account.state !== "ready"}>
+                        <ui.Button size="small" disabled={loginBusy() || !!attempt()} onClick={() => void startLogin(account)}>Reconnect</ui.Button>
                       </Show>
-                       <Show when={!codexMissing()}>
+                      <Show when={account.replacementID}>
+                        <ui.Button size="small" disabled={loginBusy()} onClick={() => void retire({ ...account })}>Verify and replace old sign-in</ui.Button>
+                      </Show>
+                      <Show when={account.state === "ready"}>
                          <Show when={short()}>
                            {window => <UsageWindow name={`${windowDuration(window().minutes)} window`} window={window()} />}
                          </Show>
@@ -498,7 +496,7 @@ export default Plugin.define({
                          </Show>
                          <div class="codex-usage-row codex-usage-credits">
                            <span>Reset credits: {account.resetCredits ?? "N/A"}</span>
-                           <Show when={account.state === "linked" && ((account.resetCredits ?? 0) > 0 || pending()[id] === "credit")}>
+                           <Show when={account.state === "ready" && ((account.resetCredits ?? 0) > 0 || pending()[id] === "credit")}>
                              <ui.Button size="small" busy={pending()[id] === "credit"} onClick={() => void useCredit({ ...account })}>
                                {pending()[id] === "credit" ? "Using credit…" : "Use a reset credit"}
                              </ui.Button>

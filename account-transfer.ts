@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, randomBytes, scrypt } from "node:crypto"
 import { promisify } from "node:util"
 import { passphraseHint, validPassphrase } from "./transfer-passphrase"
+import { chatGPTMethod } from "./chatgpt-method.ts"
 
 const magic = "CodexToolkit.1."
 export const transferLimit = 192 * 1024
@@ -8,8 +9,6 @@ const derive = promisify(scrypt) as (password: string, salt: Buffer, length: num
 
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value)
 const text = (value: unknown): value is string => typeof value === "string" && value.length > 0
-const chatGPTMethod = (value: unknown) =>
-  value === "chatgpt-token-sharing" || value === "chatgpt-browser" || value === "chatgpt-headless"
 
 export function transferCredential(value: unknown) {
   if (!object(value) || value.type !== "oauth" || !chatGPTMethod(value.methodID) ||
@@ -22,26 +21,12 @@ export function transferCredential(value: unknown) {
   }
 }
 
-export function transferCodexAuth(value: unknown) {
-  if (!object(value) || (value.auth_mode != null && value.auth_mode !== "chatgpt") ||
-    !object(value.tokens) || !text(value.tokens.id_token) || !text(value.tokens.access_token) ||
-    !text(value.tokens.refresh_token)) throw new Error("Unsupported Codex sign-in.")
-  return {
-    auth_mode: "chatgpt", OPENAI_API_KEY: null,
-    tokens: {
-      id_token: value.tokens.id_token, access_token: value.tokens.access_token, refresh_token: value.tokens.refresh_token,
-      ...(text(value.tokens.account_id) ? { account_id: value.tokens.account_id } : {}),
-    },
-    ...(typeof value.last_refresh === "string" ? { last_refresh: value.last_refresh } : {}),
-  }
-}
-
 function transferAccount(value: unknown) {
   if (!object(value) || !text(value.label) || value.label.length > 256 || !text(value.identity) ||
     !text(value.sourceID)) throw new Error("Invalid account backup.")
   return {
     label: value.label, identity: value.identity, sourceID: value.sourceID,
-    credential: transferCredential(value.credential), codex: transferCodexAuth(value.codex),
+    credential: transferCredential(value.credential),
   }
 }
 

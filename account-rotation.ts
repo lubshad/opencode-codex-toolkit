@@ -1,5 +1,6 @@
 import type { Plugin } from "@opencode/plugin"
 import type { ResetWindow } from "./quota-rpc"
+import { legacyMethod } from "./legacy-codex.ts"
 
 const provider = { providerID: "openai" }
 const caps = new Set([
@@ -11,6 +12,8 @@ const caps = new Set([
 function parse(body: string) {
   try { return JSON.parse(body) } catch { return undefined }
 }
+
+const startupFrames = new Set(["response.created", "response.in_progress", "response.metadata"])
 
 function usageCap(payload: any) {
   const error = payload?.error ?? payload?.response?.error ?? payload
@@ -46,7 +49,7 @@ async function earlyCap(response: Response) {
         if (!data) continue
         const payload = parse(data)
         if (payload?.type === "error" || payload?.type === "response.failed") return usageCap(payload)
-        if (!["response.created", "response.in_progress", "response.metadata"].includes(payload?.type)) return
+        if (!startupFrames.has(payload?.type)) return
       }
     }
   } finally {
@@ -70,11 +73,12 @@ function quotaPriority(windows: ResetWindow[]) {
 export async function setupAccountRotation(
   ctx: Plugin.Context,
   readQuota: (id: string, now: number) => Promise<ResetWindow[]>,
-  send = (request: Request) => fetch(request),
 ) {
   const requests = new WeakMap<Request, string>()
+  const sockets = new Map<string, string>()
+  const switched = `Retry with the newly selected ChatGPT account (${crypto.randomUUID()}).`
 
-  async function rotate(id: string, reset: number | undefined, tried: Set<string>) {
+  async function rotate(id: string, reset: number | undefined) {
     const now = Date.now()
     const previous = await ctx.storage.get(`quota/${id}`) as Cooldown | undefined
     if (reset || !previous?.known || previous.until <= now) {
@@ -82,7 +86,8 @@ export async function setupAccountRotation(
     }
     const result = await ctx.integration.get({ integrationID: "openai" })
     let earliest = Infinity
-    const candidates: { account: typeof result.data.connections[number]; priority: ReturnType<typeof quotaPriority> }[] = []
+    type Account = Extract<typeof result.data.connections[number], { type: "credential" }>
+    const candidates: { account: Account; priority: ReturnType<typeof quotaPriority> }[] = []
     for (const account of result.data.connections) {
       if (account.type !== "credential" || account.method !== "oauth" || account.status) continue
       const cooldown = await ctx.storage.get(`quota/${account.id}`) as Cooldown | undefined
@@ -90,7 +95,7 @@ export async function setupAccountRotation(
         if (cooldown.known) earliest = Math.min(earliest, cooldown.until)
         continue
       }
-      if (tried.has(account.id)) continue
+      if (account.id === id) continue
       const windows = await readQuota(account.id, now)
       const exhausted = windows.filter(window => window.remaining === 0)
       if (exhausted.length) {
@@ -104,54 +109,91 @@ export async function setupAccountRotation(
       a.tier - b.tier || a.reset - b.reset || b.remaining - a.remaining)
     for (const { account } of candidates) {
       const credential = await ctx.integration.connection.resolve(account).catch(() => undefined)
-      if (credential?.type !== "oauth" || credential.methodID !== "chatgpt-token-sharing") continue
+      if (credential?.type !== "oauth" || credential.methodID !== legacyMethod) continue
       const active = await ctx.integration.connection.active("openai")
       if (active?.type !== "credential" || active.method !== "oauth") return
       if (active.id !== account.id) await ctx.credential.activate({ credentialID: account.id })
-      return { id: account.id, access: credential.access } as const
+      return { switched: true } as const
     }
-    return { earliest } as const
+    return { switched: false, earliest } as const
   }
 
-  await ctx.session.hook("http.request", async ({ request }) => {
-    const url = new URL(request.url)
-    if (url.origin !== "https://api.openai.com" || url.pathname !== "/v1/responses") return
+  async function requestAccount(address: string, headers: Headers, socket: boolean) {
+    const url = new URL(address)
+    const scheme = socket ? "wss:" : "https:"
+    if (url.origin !== `${scheme}//chatgpt.com` || url.pathname !== "/backend-api/codex/responses") return
     const active = await ctx.integration.connection.active("openai")
     if (active?.type !== "credential" || active.method !== "oauth") return
     const credential = await ctx.integration.connection.resolve(active)
-    if (credential?.type !== "oauth" || credential.methodID !== "chatgpt-token-sharing") return
-    request.headers.set("authorization", `Bearer ${credential.access}`)
-    requests.set(request, active.id)
+    if (credential?.type !== "oauth" || credential.methodID !== legacyMethod) return
+    if (headers.get("authorization") !== `Bearer ${credential.access}`) return
+    return active.id
+  }
+
+  await ctx.session.hook("http.request", async ({ request }) => {
+    const id = await requestAccount(request.url, request.headers, false)
+    if (id) requests.set(request, id)
   }, provider)
+
+  function selectNext(id: string, reset: number | undefined) {
+    const pending = switching.then(() => rotate(id, reset))
+    switching = pending.then(() => {}, () => {})
+    return pending
+  }
+
+  function exhausted(earliest: number) {
+    const reset = Number.isFinite(earliest) ? ` Earliest reported reset: ${new Date(earliest).toISOString()}.` : ""
+    return `No available ChatGPT account after reaching the usage cap.${reset}`
+  }
+
+  await ctx.session.hook("retry", async event => {
+    if (event.error.message.includes(switched) || event.error.response?.body.includes(switched))
+      event.decision = { retry: true, delay: 0 }
+  }, provider)
+
+  await ctx.session.hook("experimental.ws.handshake", async event => {
+    sockets.delete(event.sessionID)
+    const id = await requestAccount(event.url, new Headers(event.headers), true)
+    if (id) sockets.set(event.sessionID, id)
+  }, provider)
+
+  await ctx.session.hook("experimental.ws.receive", async event => {
+    const id = sockets.get(event.sessionID)
+    if (!id) return
+    const payload = parse(event.frame)
+    if (startupFrames.has(payload?.type)) return
+    sockets.delete(event.sessionID)
+    if (payload?.type !== "error" && payload?.type !== "response.failed") return
+    const cap = usageCap(payload)
+    if (!cap) return
+    const next = await selectNext(id, cap.reset)
+    if (!next) return
+    event.frame = JSON.stringify({ type: "error", status: next.switched ? 503 : 400, error: {
+      type: next.switched ? "server_error" : "invalid_request_error",
+      code: next.switched ? "server_error" : "invalid_request_error",
+      message: next.switched ? switched : exhausted(next.earliest),
+    } })
+  }, provider)
+
+  await ctx.session.hook("experimental.idle", async event => {
+    sockets.delete(event.sessionID)
+  })
 
   await ctx.session.hook("http.response", async event => {
     const { request } = event
-    let id = requests.get(request)
-    const tried = new Set<string>()
-    while (id) {
-      const response = event.response
-      const cap = await earlyCap(response)
-      if (!cap || request.signal.aborted) return
-      tried.add(id)
-      const retryAfter = response.headers.get("retry-after") ?? ""
-      const until = /^\d+$/.test(retryAfter) ? Date.now() + Number(retryAfter) * 1000 : Date.parse(retryAfter)
-      const reset = cap.reset ?? (until > Date.now() && until <= 8.64e15 ? until : undefined)
-      const failedID = id
-      const pending = switching.then(() => rotate(failedID, reset, tried))
-      switching = pending.then(() => {}, () => {})
-      const next = await pending
-      if (!next) return
-      void response.body?.cancel().catch(() => {})
-      if (!next.id) {
-        const resetText = Number.isFinite(next.earliest) ? ` Earliest reported reset: ${new Date(next.earliest).toISOString()}.` : ""
-        const message = `No available ChatGPT account after reaching the usage cap.${resetText}`
-        event.response = Response.json({ error: { message, type: "invalid_request_error" } }, { status: 400 })
-        return
-      }
-      const replay = new Request(request.clone(), { redirect: "error" })
-      replay.headers.set("authorization", `Bearer ${next.access}`)
-      event.response = await send(replay)
-      id = next.id
-    }
+    const id = requests.get(request)
+    if (!id) return
+    const response = event.response
+    const cap = await earlyCap(response)
+    if (!cap || request.signal.aborted) return
+    const retryAfter = response.headers.get("retry-after") ?? ""
+    const until = /^\d+$/.test(retryAfter) ? Date.now() + Number(retryAfter) * 1000 : Date.parse(retryAfter)
+    const reset = cap.reset ?? (until > Date.now() && until <= 8.64e15 ? until : undefined)
+    const next = await selectNext(id, reset)
+    if (!next) return
+    void response.body?.cancel().catch(() => {})
+    event.response = next.switched
+      ? Response.json({ error: { message: switched, type: "server_error" } }, { status: 503 })
+      : Response.json({ error: { message: exhausted(next.earliest), type: "invalid_request_error" } }, { status: 400 })
   }, provider)
 }

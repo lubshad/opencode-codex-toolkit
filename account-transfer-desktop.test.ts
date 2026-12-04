@@ -23,7 +23,7 @@ setupAccountTransferDesktop({
 const caller = { window: 1, signal: new AbortController().signal }
 const backup = {
   label: "Renamed account", sourceID: "source", identity: "test@example.com",
-  credential: { type: "oauth", methodID: "chatgpt-token-sharing", access: "test-access", refresh: "test-refresh", expires: 0 },
+  credential: { type: "oauth", methodID: "chatgpt-browser", access: "test-access", refresh: "test-refresh", expires: 0 },
   codex: { tokens: { id_token: "test-id", access_token: "test-access", refresh_token: "test-refresh" } },
 }
 
@@ -57,7 +57,7 @@ test("repeat import applies the new name and selects the imported credential for
     assert.equal(await handlers.import({ serverID: "server", passphrase: "123456", bundle }, caller), "imported")
     assert.equal(active, reuse ? "previous" : "new")
     assert.equal(rows.find(row => row.id === active)?.label, backup.label)
-    assert.deepEqual(calls, ["create", "rename", "restore", "activate"])
+    assert.deepEqual(calls, ["create", "rename", "activate"])
   }
 })
 
@@ -71,7 +71,7 @@ test("export replaces the chosen backup after save-dialog confirmation", async (
       throw { type: "export_failed", message: "untrusted server detail", data: { reason: "profile" } }
     } }) }
     await assert.rejects(handlers.export({ serverID: "server", id: "source", passphrase: "123456" }, caller),
-      /reconnect or confirm the Codex profile/)
+      /reconnect the browser account/)
     assert.equal(await readFile(savePath, "utf8"), "old backup")
     client = { rpc: () => ({ exportAccount: async () => ({ bundle: "new encrypted backup" }) }) }
     assert.equal(await handlers.export({ serverID: "server", id: "source", passphrase: "123456" }, caller), "exported")
@@ -84,7 +84,7 @@ test("export replaces the chosen backup after save-dialog confirmation", async (
   }
 })
 
-test("profile restore failure still selects chat credentials; activation failure is reported", async () => {
+test("non-browser backups request migration without activation; browser activation failure is reported", async () => {
   let selected = false
   client = {
     rpc: () => ({
@@ -97,10 +97,11 @@ test("profile restore failure still selects chat credentials; activation failure
       activate: async () => { selected = true },
     },
   }
-  const bundle = await encryptTransfer(backup, "123456")
+  const bundle = await encryptTransfer({ ...backup, credential: { ...backup.credential, methodID: "chatgpt-token-sharing" } }, "123456")
   const input = { serverID: "server", passphrase: "123456", bundle }
   assert.equal(await handlers.import(input, caller), "relink")
-  assert.equal(selected, true)
+  assert.equal(selected, false)
+  input.bundle = await encryptTransfer(backup, "123456")
   client.credential.activate = async () => { throw new Error("Activation failed") }
   await assert.rejects(handlers.import(input, caller), /could not be selected for chat/)
 })

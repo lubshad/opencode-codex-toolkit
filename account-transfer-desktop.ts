@@ -56,7 +56,7 @@ export function setupAccountTransferDesktop(ctx: MainContext) {
       if (!window) return "cancelled"
       const server = client(serverID)
       const file = await dialog.showSaveDialog(window, {
-        title: "Export account with Codex profile", defaultPath: "codex-backup.codex-account", filters,
+        title: "Export account", defaultPath: "codex-backup.codex-account", filters,
         properties: ["showOverwriteConfirmation"],
       })
       if (file.canceled || !file.filePath) return "cancelled"
@@ -67,7 +67,7 @@ export function setupAccountTransferDesktop(ctx: MainContext) {
           if (error?.type === "export_failed" && typeof reason === "string" && Object.hasOwn(exportErrors, reason)) {
             throw new Error(exportErrors[reason as ExportError])
           }
-          throw new Error("Could not export this linked ChatGPT account.")
+          throw new Error("Could not export this ChatGPT account.")
         }) as { bundle: string }
       const temporary = `${file.filePath}.${randomUUID()}.tmp`
       try {
@@ -84,7 +84,7 @@ export function setupAccountTransferDesktop(ctx: MainContext) {
     chooseBackup: async (_input, caller) => {
       const window = BrowserWindow.fromId(caller.window)
       if (!window) return null
-      const file = await dialog.showOpenDialog(window, { title: "Import account with Codex profile", properties: ["openFile"], filters })
+      const file = await dialog.showOpenDialog(window, { title: "Import account", properties: ["openFile"], filters })
       if (file.canceled || !file.filePaths[0]) return null
       return readBackup(file.filePaths[0])
     },
@@ -107,16 +107,10 @@ export function setupAccountTransferDesktop(ctx: MainContext) {
       // Create may return an existing credential. Apply the exported name explicitly.
       await server.credential.update({ credentialID: credential.id, label: account.label }, options)
         .catch(() => { throw new Error("Sign-in imported, but its name could not be updated. Retry the import.") })
-      let restored = false
-      try {
-        const profile = await quota.restoreProfile({ id: credential.id, bundle, passphrase }, options) as { restored: boolean }
-        restored = profile.restored
-      } catch {
-        // Chat credentials and the Codex profile have independent sign-ins.
-      }
+      if (account.credential.methodID !== "chatgpt-browser") return "relink"
       await server.credential.activate({ credentialID: credential.id }, options)
         .catch(() => { throw new Error("Sign-in imported, but could not be selected for chat. Select it from Codex Usage and try again.") })
-      return restored ? "imported" : "relink"
+      return "imported"
     },
   })
 }
