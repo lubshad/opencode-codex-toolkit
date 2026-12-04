@@ -46,13 +46,13 @@ If a linked account has reset credits, select **Use a reset credit**, check the 
 
 ## What happens when an account hits a cap?
 
-Rotation applies to ChatGPT token-sharing sign-ins making requests to `https://api.openai.com/v1/responses`. An error response must contain one of these values in `error.code` or `error.type`:
+Rotation applies to ChatGPT token-sharing sign-ins making requests to `https://api.openai.com/v1/responses`. The plugin checks HTTP errors and errors sent inside an HTTP 200 response stream for these usage-cap codes:
 
 - `subscription_sharing_usage_limit_exceeded`
 - `subscription_sharing_workplace_individual_usage_limit_exceeded`
 - `usage_limit_reached`
 
-On a matching retry, the plugin puts the capped sign-in on cooldown until the reported reset (or `Retry-After`). If neither is available, the sign-in becomes eligible again after five minutes. The plugin selects the first eligible saved ChatGPT sign-in and retries the request immediately. **The active sign-in changes across sessions** on that OpenCode server. A linked Codex profile is not required for rotation.
+If the provider reports a cap before output starts, the plugin silently replays the same request with the next eligible saved ChatGPT sign-in. No confirmation or resend is needed. The capped sign-in stays on cooldown until the reported reset (or `Retry-After`), or for five minutes if neither is available. Each account is tried at most once per request. Once output or tool work has started, the plugin passes the stream through without replaying it. **The active sign-in changes across sessions** on that OpenCode server. A linked Codex profile is not required for rotation.
 
 If no eligible sign-in remains, the plugin stops the retry and posts **No available ChatGPT account after reaching the usage cap**, with the earliest reported reset if known. Submit the request again once an account is available. A generic HTTP 429 without a recognized cap code does not trigger rotation.
 

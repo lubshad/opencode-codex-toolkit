@@ -104,6 +104,9 @@ export default Plugin.define({
           setAccounts([])
           setCodexMissing(false)
           setStatus("Loading Codex limits…")
+          onCleanup(input.session.server.data.on("credential.switched", event => {
+            if (event.data.integrationID === "openai") void refresh(true)
+          }))
           void refresh()
           scheduleQuotaRefresh(authorizing, refresh)
           onCleanup(() => {
