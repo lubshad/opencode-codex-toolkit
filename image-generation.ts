@@ -3,7 +3,7 @@ import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/
 import { homedir } from "node:os"
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path"
 import type { Plugin } from "@opencode/plugin"
-import { generateImage, savedLogin } from "./legacy-codex"
+import { generateImage, legacyLogin } from "./legacy-codex"
 
 const toolName = "generate_image"
 const outputRoot = join(homedir(), ".local/share/opencode/disk-tmp/opencode/images")
@@ -74,22 +74,27 @@ async function reference(source: string, cwd: string, authorize: Authorize, sign
 export async function setupImageGeneration(ctx: Plugin.Context) {
   const shutdown = new AbortController()
   await ctx.tool.transform(editor => {
-    // add replaces an existing same-name tool and also works when no image model is registered.
+    const original = editor.get(toolName)
     editor.add({
       name: toolName, options: { codemode: true },
-      description: "Generate or edit one image using the active Codex browser sign-in. Only use when the user requests an image. Starts a background job; the session receives the saved path or error. Do not poll or repeat the request.",
+      description: "Generate or edit one image when the user requests it. Uses the active compatible Codex browser sign-in regardless of chat provider, or OpenCode image generation if there is no compatible sign-in. Wait for the background job result; do not poll or repeat.",
       input: { type: "object", required: ["prompt"], additionalProperties: false, properties: {
         prompt: { type: "string", minLength: 1 }, images: { type: "array", minItems: 1, maxItems: 8, items: { type: "string", minLength: 1 } },
         path: { type: "string", minLength: 1, description: "Optional output path, relative to the session or absolute. Extension follows image format." },
-        model: { type: "string", description: "Omit. The Codex browser sign-in uses gpt-image-2." },
+        model: { type: "string", description: "Omit unless using OpenCode's built-in route. Codex uses gpt-image-2." },
       } },
       output: { type: "string" },
       execute: async (input, context) => {
+        const active = await ctx.integration.connection.active("openai")
+        const login = active?.type === "credential" && active.method === "oauth"
+          ? legacyLogin(await ctx.integration.connection.resolve(active))
+          : undefined
+        if (!active || !login) {
+          if (original) return original.execute(input, context)
+          throw new Error("Image generation requires an active Codex browser (legacy) sign-in or an available OpenCode image model.")
+        }
         const request = input as ImageRequest
         if (request.model) throw new Error("An explicit image model is not supported by Codex browser generation. Omit model to use Codex.")
-        const active = await ctx.integration.connection.active("openai")
-        if (active?.type !== "credential" || active.method !== "oauth") throw new Error("Select a saved OpenAI sign-in first.")
-        const login = await savedLogin(ctx, active.id)
         const authorize: Authorize = (action, resource) => ctx.permission.assert({
           sessionID: context.sessionID, agent: context.agent, action, resources: [resource], save: [resource],
           source: { type: "tool", messageID: context.messageID, id: context.id },
