@@ -69,7 +69,7 @@ With a Codex browser sign-in active, ask in a session:
 
 > Generate a watercolor image of a lighthouse at dusk and save it to `art/lighthouse.png`.
 
-For an edit, ask for the changes and provide a reference path or URL. `generate_image` is available to OpenCode agents, including in Code Mode. It starts one background job per call. Wait for the session message containing **Saved image:** and the final path, or an error. Do not poll or resubmit while the job is running.
+For an edit, ask for the changes and provide a reference path or URL. `generate_image` is available to OpenCode agents, including in Code Mode. It uses the active Codex browser (legacy) sign-in regardless of the chat provider. If there’s no compatible sign-in, it uses OpenCode’s original image tool when available. A failed Codex job reports its error without retrying through another provider. Wait for the session message containing **Saved image:** and the final path, or an error. Do not poll or resubmit while the job is running.
 
 | Input | Behavior |
 | --- | --- |
