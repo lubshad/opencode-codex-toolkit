@@ -18,7 +18,7 @@ export type QuotaAccount = {
   observed?: number
 }
 
-export type QuotaStatus = { codexAvailable: boolean; accounts: QuotaAccount[] }
+export type QuotaStatus = { codexAvailable: boolean; accounts: QuotaAccount[]; refreshAfterMs?: number }
 
 const bundle = { type: "string", maxLength: transferLimit } as const
 const quotaAccounts = {
@@ -65,7 +65,7 @@ export const quotaRpc = Rpc.define({
       },
       output: {
         type: "object", required: ["codexAvailable", "accounts"], additionalProperties: false,
-        properties: { codexAvailable: { type: "boolean" }, accounts: quotaAccounts },
+        properties: { codexAvailable: { type: "boolean" }, accounts: quotaAccounts, refreshAfterMs: { type: "integer", minimum: 0 } },
       },
     },
     switchAccount: {

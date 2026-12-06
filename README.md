@@ -1,6 +1,6 @@
 # OpenCode Codex Toolkit
 
-`opencode-codex-toolkit` is an **OpenCode V2 plugin** for saved ChatGPT Codex browser sign-ins. It shows quota in OpenCode Desktop, switches eligible accounts when a Codex request hits a subscription cap, and adds a tool to generate or edit images using included Codex usage.
+`opencode-codex-toolkit` is an **OpenCode V2 plugin** for saved ChatGPT Codex browser sign-ins. It shows quota in OpenCode Desktop and the terminal, switches eligible accounts when a Codex request hits a subscription cap, and adds a tool to generate or edit images using included Codex usage.
 
 [npm package](https://www.npmjs.com/package/opencode-codex-toolkit) · [Developer README](https://github.com/lubshad/opencode-codex-toolkit/blob/main/docs/development/README.md) · [AI discovery index](https://github.com/lubshad/opencode-codex-toolkit/blob/main/llms.txt)
 
@@ -15,7 +15,7 @@ Use OpenCode V2 with the [server and Desktop plugin APIs](https://opencode.ai/do
 }
 ```
 
-OpenCode resolves the package from npm. To pin a release, use a package specifier such as `opencode-codex-toolkit@0.4.2`. One entry loads the server and Desktop components; you do not need to run `npm install` in your project or install Bun or the Codex CLI.
+OpenCode resolves the package from npm. One entry loads the server, Desktop, and TUI components; you do not need to run `npm install` in your project or install Bun or the Codex CLI.
 
 Open a session in **OpenCode Desktop**, select the **Codex Usage** badge, and choose **Add account** if you do not already have a compatible sign-in. Use **Codex browser (legacy)** (`chatgpt-browser`), not an OpenAI API key, device-code sign-in, or token-sharing sign-in.
 
@@ -23,6 +23,7 @@ Open a session in **OpenCode Desktop**, select the **Codex Usage** badge, and ch
 
 | Feature | Where to use it | What it does |
 | --- | --- | --- |
+| [Terminal usage picker](#terminal-codex-usage) | `/codex` or command palette → **Codex Usage** | Search saved accounts, inspect quota bars, and manage accounts by keyboard. |
 | [Quota badge and account switching](#read-quota-and-switch-accounts) | Desktop session header | Shows the active sign-in, short and weekly quota windows when available, reset times, and reset-credit availability. Select another saved browser sign-in for the server. |
 | [Browser sign-in and migration](#add-or-migrate-an-account) | **Codex Usage → Add account** or **Reconnect** | Adds a native OpenCode browser credential, supports a manual redirect for remote sign-in, and verifies a replacement before retiring an older credential. |
 | [Manual quota reset](#redeem-a-reset-credit) | **Use a reset credit** | Redeems one available reset credit for the selected account after confirmation. |
@@ -30,7 +31,15 @@ Open a session in **OpenCode Desktop**, select the **Codex Usage** badge, and ch
 | [Automatic account rotation](#when-an-account-hits-a-cap) | OpenCode server | Retries supported Codex chat requests with another eligible account if a recognized subscription cap is returned before output begins. |
 | [Image generation and editing](#generate-or-edit-an-image) | `generate_image` session tool | Generates one image or edits using references in a background job. Reports the saved file path back to the session. |
 
-The badge and its account controls require Desktop. Rotation and `generate_image` run on the OpenCode server and can also work in terminal sessions once a compatible credential is saved there. There is no TUI badge. For a remote Desktop session, the server-side plugin and saved credentials must be on the connected OpenCode server.
+Rotation and `generate_image` run on the connected OpenCode server, where the server plugin and saved credentials must be available.
+
+## Terminal Codex Usage
+
+The prompt footer shows `Codex · Work · 5h 72%` for the active account. If the short window is unknown, only the account name is shown. Open `/codex`, type to filter, and use **↑/↓** and **Enter** to inspect an account without switching. **Esc** returns to the picker, then to the prompt.
+
+Details show short and weekly **remaining** bars, local reset times, last check, credits, and expiry when reported. **PgUp/PgDn** scroll details in short terminals. Select a command with **↑/↓** and **Enter**: switch, export, reconnect, verify and replace an older sign-in, or redeem a credit, as applicable. Replacement and redemption require confirmation.
+
+In the picker, **Ctrl+A** adds an account and **Ctrl+O** imports one (Tab also focuses these actions). Browser sign-in supports pasting the redirect URL for remote sessions. Import and export use paths on the **terminal machine**; export requires a new filename. Importing a compatible browser account selects it on the connected server.
 
 ## Add or migrate an account
 
@@ -43,11 +52,11 @@ To migrate, choose **Reconnect** on the old account and sign in to the intended 
 
 ## Read quota and switch accounts
 
-The badge shows the active sign-in and its shortest window with a known remaining percentage. The popover shows remaining usage, reset times, when the usage was observed, and available reset credits. The popover refreshes when opened or when OpenCode switches accounts; after a successful OpenAI run in the active session, the plugin refreshes the active account.
+The Desktop badge shows the active sign-in and its shortest window with a known remaining percentage. During an OpenAI run the Desktop badge and terminal footer refresh **only the active account** when its cached reading expires, even with account details closed. They check once more on completion, failure, or interruption and stop polling when idle. Opening the popover or `/codex` fetches all accounts and credit details.
 
 ![OpenCode Desktop with the Codex Usage popover open, showing quota windows and reset credits. Account names and email addresses are masked.](docs/images/codex-usage-popover.png)
 
-Each sign-in reuses its reading for **60 seconds** below 75% used (or when usage is unknown), **30 seconds** at 75% used, **15 seconds** at 90%, and **5 seconds** at 99% or above. The most-used primary or secondary window sets the interval. Expiry alone does not send a request: the next refresh event fetches the new reading. Concurrent refreshes share one request per sign-in. An unavailable window is not the same as a window at 0%.
+Each sign-in reuses its reading for **60 seconds** below 75% used (or when usage is unknown), **30 seconds** at 75% used, **15 seconds** at 90%, and **5 seconds** at 99% or above. The most-used primary or secondary window sets the interval. Clients use the remaining cache lifetime, so starting a run does not restart the countdown. Concurrent refreshes share one request per sign-in. An unavailable window is not the same as a window at 0%.
 
 Choose **⋯ → Switch to this account** on a ready, inactive browser sign-in. This changes the active OpenAI credential across sessions on that server, not just in the current session.
 
@@ -90,7 +99,7 @@ Without `path`, the output is saved under `~/.local/share/opencode/disk-tmp/open
 
 | Symptom | What to check |
 | --- | --- |
-| No badge | Open a **desktop session** and check that the package is listed in the global OpenCode config. The plugin has no terminal badge. |
+| No badge or `/codex` command | Check the package in the connected server's plugin configuration and use a build with the `./tui` export for terminal sessions. |
 | **No saved ChatGPT accounts** | Choose **Add account** in the popover. |
 | **Codex limits unavailable** | Confirm the connected OpenCode server loads the plugin. If only one account fails verification, retry or reconnect that account. |
 | Browser callback cannot reach the server | In the sign-in dialog, expand **Signing in from another device?** and submit the redirect URL before the sign-in expires. |
@@ -105,5 +114,6 @@ Without `path`, the output is saved under `~/.local/share/opencode/disk-tmp/open
 | --- | --- | --- |
 | `.` | `dist/index.js` (ESM) | OpenCode server: quota RPC, account rotation, image tool, and legacy profile cleanup. |
 | `./gui-experimental` | `dist/gui-experimental.cjs` (CommonJS) | OpenCode Desktop: session header, account controls, and native import/export dialogs. |
+| `./tui` | `dist/tui.js` (ESM) | OpenCode terminal: prompt footer, `/codex` picker, and keyboard account actions. |
 
-This package is loaded by OpenCode, not run as a standalone CLI or imported as a general-purpose SDK. The npm tarball includes both bundles, the manifest, and this README. For local builds, tests, and release checks, see the [developer README](https://github.com/lubshad/opencode-codex-toolkit/blob/main/docs/development/README.md).
+This package is loaded by OpenCode, not run as a standalone CLI or imported as a general-purpose SDK. The npm tarball includes all three bundles, the manifest, and this README. For local builds, tests, and release checks, see the [developer README](https://github.com/lubshad/opencode-codex-toolkit/blob/main/docs/development/README.md).
