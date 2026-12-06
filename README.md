@@ -45,6 +45,8 @@ To migrate, choose **Reconnect** on the old account and sign in to the intended 
 
 The badge shows the active sign-in and its shortest window with a known remaining percentage. The popover shows remaining usage, reset times, when the usage was observed, and available reset credits. The popover refreshes when opened or when OpenCode switches accounts; after a successful OpenAI run in the active session, the plugin refreshes the active account.
 
+![OpenCode Desktop with the Codex Usage popover open, showing quota windows and reset credits. Account names and email addresses are masked.](docs/images/codex-usage-popover.png)
+
 Each sign-in reuses its reading for **60 seconds** below 75% used (or when usage is unknown), **30 seconds** at 75% used, **15 seconds** at 90%, and **5 seconds** at 99% or above. The most-used primary or secondary window sets the interval. Expiry alone does not send a request: the next refresh event fetches the new reading. Concurrent refreshes share one request per sign-in. An unavailable window is not the same as a window at 0%.
 
 Choose **⋯ → Switch to this account** on a ready, inactive browser sign-in. This changes the active OpenAI credential across sessions on that server, not just in the current session.
