@@ -58,7 +58,34 @@ async function setup(quota?: Record<string, ResetWindow[]>, methods: Record<stri
     const responseBody = await event.response.text()
     return { status: event.response.status, responseBody }
   }
-  return { request, fail, storage, hooks }
+  const select = (id: string) => { active = accounts.find(account => account.id === id)! }
+  return { request, fail, storage, hooks, select }
+}
+
+for (const transport of ["HTTP", "WebSocket"]) {
+  test(`a late ${transport} cap records the original cooldown and preserves a newer selection`, async () => {
+    const { hooks, request, storage, select } = await setup({ second: [], third: [] })
+    const original = await request()
+    const cap = { type: "error", error: { code: "usage_limit_reached", resets_in_seconds: 120 } }
+    if (transport === "HTTP") {
+      select("third")
+      const response = Response.json(cap, { status: 429 })
+      const event = { ...original, response }
+      await hooks["http.response"](event)
+      assert.equal(event.response, response)
+    } else {
+      const { request: req, ...scope } = original
+      await hooks["experimental.ws.handshake"]({ ...scope, url: req.url.replace("https:", "wss:"), headers: Object.fromEntries(req.headers) })
+      select("third")
+      const frame = JSON.stringify(cap)
+      const event = { ...scope, frame }
+      await hooks["experimental.ws.receive"](event)
+      assert.equal(event.frame, frame)
+    }
+    assert.deepEqual([...storage.keys()], ["quota/first"])
+    assert.equal(storage.get("quota/first").known, true)
+    assert.equal((await request()).request.headers.get("authorization"), "Bearer third")
+  })
 }
 
 test("rebuilds the browser request for the next workspace", async () => {

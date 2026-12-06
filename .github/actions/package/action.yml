@@ -22,6 +22,7 @@ runs:
         }
         JS
         npm ci
+        bun --conditions=browser test
         npm pack
         tar -tzf ./*.tgz > "$RUNNER_TEMP/package-files"
         for entry in $(node -p "Object.values(require('./package.json').exports).join(' ')"); do

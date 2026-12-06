@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { readdir, rm } from "node:fs/promises"
+import { rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import type { Plugin } from "@opencode/plugin"
@@ -7,15 +7,11 @@ import type { Plugin } from "@opencode/plugin"
 export const profilesDirectory = join(process.env.HOME || homedir(), ".local/share/opencode-codex-toolkit/profiles")
 export const profileName = (id: string) => createHash("sha256").update(id).digest("hex")
 
-export function watchProfileRemoval(ctx: Plugin.Context) {
+export function watchProfileRemoval(ctx: Plugin.Context, directory = profilesDirectory) {
   const shutdown = new AbortController()
 
   async function reconcile() {
     try {
-      const folders = await readdir(profilesDirectory, { withFileTypes: true }).catch(error => {
-        if (error.code === "ENOENT") return []
-        throw error
-      })
       const keys: string[] = []
       for (const prefix of ["profile/", "quota/", "credit-expiry/"]) {
         let after: string | undefined
@@ -28,15 +24,14 @@ export function watchProfileRemoval(ctx: Plugin.Context) {
       // Read the account list last so a concurrently added account isn't mistaken for an orphan.
       const integration = await ctx.integration.get({ integrationID: "openai" })
       const ids = new Set(integration.data.connections.flatMap(c => c.type === "credential" ? [c.id] : []))
-      const keep = new Set(Array.from(ids, profileName))
-      for (const folder of folders) {
-        if (shutdown.signal.aborted) return
-        if (!folder.isDirectory() || !/^[a-f0-9]{64}$/.test(folder.name) || keep.has(folder.name)) continue
-        await rm(join(profilesDirectory, folder.name), { recursive: true, force: true, maxRetries: 3 })
-      }
       for (const key of keys) {
         if (shutdown.signal.aborted) return
-        if (!ids.has(key.slice(key.indexOf("/") + 1))) await ctx.storage.remove(key)
+        const id = key.slice(key.indexOf("/") + 1)
+        if (ids.has(id)) continue
+        // Only profile/ entries link this server's credential to a legacy directory.
+        // Another server sharing HOME can have folders absent from our credential list.
+        if (key.startsWith("profile/")) await rm(join(directory, profileName(id)), { recursive: true, force: true, maxRetries: 3 })
+        await ctx.storage.remove(key)
       }
     } catch (error) {
       if (!shutdown.signal.aborted) console.error("Codex profile cleanup failed:", error)

@@ -1,9 +1,10 @@
 import type { Plugin } from "@opencode/plugin/tui"
 import { spawn } from "node:child_process"
-import { open, unlink } from "node:fs/promises"
+import { redeemResetCredit, replaceSignIn } from "./account-operations"
 import { join } from "node:path"
 import { browseBackup } from "./tui-file-picker"
-import { checkTransferTransport, importBackup, readBackup } from "./account-transfer-client"
+import { beginBrowserSignIn } from "./browser-sign-in"
+import { checkTransferTransport, exportBackup, importBackup, readBackup } from "./account-transfer-client"
 import { quotaRpc, type QuotaAccount } from "./quota-rpc"
 
 function openBrowser(url: string) {
@@ -16,18 +17,16 @@ function openBrowser(url: string) {
 }
 
 async function signIn(ctx: Plugin.Context, signal: AbortSignal, account?: QuotaAccount) {
-  const oauth = ctx.client.integration.oauth
-  const { data } = await oauth.connect({ integrationID: "openai", methodID: "chatgpt-browser",
-    ...(account ? { label: `${account.label} (browser)` } : {}) }, { signal })
-  const attempt = { integrationID: "openai", attemptID: data.attemptID }
+  const attempt = await beginBrowserSignIn(ctx.client.integration.oauth, account?.label, signal)
   let complete = false
   try {
-    openBrowser(data.url)
+    signal.throwIfAborted()
+    openBrowser(attempt.url)
     while (!signal.aborted) {
       let watching = true
       const watch = async () => {
         try {
-          const state = (await oauth.status(attempt, { signal })).data.status
+          const state = await attempt.status()
           if (!watching || signal.aborted) return
           if (state !== "pending") {
             complete = state === "complete"
@@ -43,25 +42,33 @@ async function signIn(ctx: Plugin.Context, signal: AbortSignal, account?: QuotaA
       try {
         code = await ctx.ui.dialog.prompt({
           title: account ? `Reconnect ${account.label}` : "Add Codex account",
-          description: `Sign in with your browser:\n${data.url}\n\nWaiting for authorization.${data.paste ? " For remote sign-in, paste the full redirect URL." : ""}`,
-          placeholder: data.paste ? "Redirect URL (optional)" : "Enter to check sign-in",
+          description: `Sign in with your browser:\n${attempt.url}\n\nWaiting for authorization.${attempt.paste ? " For remote sign-in, paste the full redirect URL." : ""}`,
+          placeholder: attempt.paste ? "Redirect URL (optional)" : "Enter to check sign-in",
         })
       } finally { watching = false; clearTimeout(timer) }
       if (complete) return "Account connected."
       if (code === undefined || signal.aborted) return
-      if (data.paste && code.trim()) await oauth.complete({ ...attempt, code: code.trim() }, { signal })
-      const status = (await oauth.status(attempt, { signal })).data.status
+      if (attempt.paste && code.trim()) {
+        try { await attempt.submit(code) } catch {
+          if (signal.aborted) return
+          const status = await attempt.status()
+          if (status === "complete") return "Account connected."
+          if (status !== "pending") throw new Error("Sign-in did not complete.")
+          ctx.ui.toast.show({ message: "Check the full redirect URL and try again.", variant: "error" })
+          continue
+        }
+      }
+      const status = await attempt.status()
       if (status === "complete") { complete = true; return "Account connected." }
       if (status !== "pending") throw new Error("Sign-in did not complete.")
       ctx.ui.toast.show({ message: "Still waiting for browser authorization." })
     }
   } finally {
-    if (!complete) await oauth.cancel(attempt).catch(() => {})
+    await attempt.cancel()
   }
 }
 
 export function accountActions(ctx: Plugin.Context, signal: AbortSignal) {
-  const keys = new Map<string, string>()
   const { dialog } = ctx.ui
   return async (action: string, account?: QuotaAccount): Promise<string | undefined> => {
     const client = ctx.client
@@ -82,10 +89,11 @@ export function accountActions(ctx: Plugin.Context, signal: AbortSignal) {
       const path = await browseBackup(ctx, "import", signal)
       if (!path) return
       const result = await importBackup(client, await readBackup(path), signal)
+      if (result === "relinkActive") return "OpenCode selected the imported older sign-in. Reconnect it or select another account."
       return result === "relink" ? "Imported. Reconnect this older sign-in." : "Account imported and selected."
     }
     if (!account) return
-    const { id, identity } = account
+    const { id } = account
     if (action === "Switch to this account") {
       await rpc.switchAccount({ id }, opts)
       return `Switched to ${account.label}.`
@@ -104,30 +112,16 @@ export function accountActions(ctx: Plugin.Context, signal: AbortSignal) {
           continue
         }
         const path = join(folder, name)
-        const file = await open(path, "wx", 0o600).catch(error => {
-          if (error.code !== "EEXIST") throw error
-          return undefined
-        })
-        if (!file) { description = `${name} already exists. Choose another filename in ${folder}.`; continue }
-        try {
-          const { bundle } = await rpc.exportAccount({ id }, opts) as { bundle: string }
-          await file.writeFile(bundle, { signal })
-        } catch (error) {
-          await file.close()
-          await unlink(path).catch(() => {})
-          throw error
+        if (await exportBackup(client, id, path, "new", signal) === "exists") {
+          description = `${name} already exists. Choose another filename in ${folder}.`; continue
         }
-        await file.close()
         return "Account JSON saved."
       }
     }
     if (action === "Use a reset credit") {
       if (!await dialog.confirm({ title: "Use a reset credit?", message: `Spend one credit to reset limits for ${account.label}?`,
         label: { confirm: "Use 1 credit", cancel: "Cancel" } })) return
-      const key = keys.get(id) ?? crypto.randomUUID()
-      keys.set(id, key)
-      const { outcome } = await rpc.redeem({ id, identity, idempotencyKey: key }, opts) as { outcome: string }
-      keys.delete(id)
+      const outcome = await redeemResetCredit(client, account, signal)
       const messages: Record<string, string> = { reset: "Codex limits reset.", nothingToReset: "Nothing to reset.",
         noCredit: "No reset credit available.", alreadyRedeemed: "Credit already redeemed." }
       return messages[outcome]
@@ -139,13 +133,7 @@ export function accountActions(ctx: Plugin.Context, signal: AbortSignal) {
       if (!await dialog.confirm({ title: `Replace ${account.label}?`,
         message: `Keep ${candidate.description} and remove the old ${account.label} sign-in.`,
         label: { confirm: "Replace sign-in", cancel: "Cancel" } })) return
-      const latest = await accounts()
-      const old = latest.find(a => a.id === id)
-      if (old?.replacementID !== candidate.id || !latest.some(a => a.id === candidate.id && a.identity === candidate.identity))
-        throw new Error("Replacement changed.")
-      await client.credential.update({ credentialID: candidate.id, label: old.label }, opts)
-      if (old.active) await client.credential.activate({ credentialID: candidate.id }, opts)
-      await client.credential.remove({ credentialID: id }, opts)
+      await replaceSignIn(client, id, candidate, signal)
       return "Old sign-in replaced."
     }
   }

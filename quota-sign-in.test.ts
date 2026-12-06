@@ -23,6 +23,7 @@ test("one browser credential serves quota, transfers, credit resets and images w
   let images = 0
   let redemptions = 0
   let detailReads = 0
+  let usageReads = 0
   const expiry = Date.now() + 86_400_000
   const original = globalThis.fetch
   globalThis.fetch = (async (url: string, init: RequestInit) => {
@@ -40,10 +41,13 @@ test("one browser credential serves quota, transfers, credit resets and images w
         { id: "unlimited", status: "available", expires_at: null },
       ] })
     }
-    if (path.endsWith("/usage")) return Response.json({ account_id: "workspace", email: "owner@example.test", plan_type: "plus",
+    if (path.endsWith("/usage")) {
+      usageReads++
+      return Response.json({ account_id: "workspace", email: "owner@example.test", plan_type: "plus",
       rate_limit: { allowed: true, limit_reached: false, primary_window: { limit_window_seconds: 18000, used_percent: 10 } },
       credits: { has_credits: credits, unlimited: false }, spend_control: { reached: false },
       rate_limit_reset_credits: { available_count: 3 } })
+    }
     const body = JSON.parse(String(init.body))
     if (path.endsWith("/consume")) {
       ++redemptions
@@ -82,12 +86,19 @@ test("one browser credential serves quota, transfers, credit resets and images w
     assert.equal(old.state, "reconnect")
     assert.equal(old.replacementID, undefined)
     oldEmail = "owner@example.test"
+    assert.equal((await handlers.status({})).accounts[1].replacementID, undefined)
+    store.set("profile/old", JSON.stringify([oldEmail, "personal-workspace"]))
+    assert.equal((await handlers.status({})).accounts[1].replacementID, undefined)
+    store.set("profile/old", JSON.stringify([oldEmail, login.accountID]))
     assert.equal((await handlers.status({})).accounts[1].replacementID, "browser")
     const { bundle } = await handlers.exportAccount({ id: "old" }, {})
     assert.deepEqual(JSON.parse(bundle), [{ id: "old", label: "Old", integrationID: "openai", active: false,
       value: { ...value, methodID: "chatgpt-token-sharing", metadata: { email: oldEmail } } }])
     const redemption = { id: "browser", identity: ready.identity, idempotencyKey: "retry-key" }
     await assert.rejects(handlers.redeem({ ...redemption, identity: oldEmail }))
+    const afterRejected = usageReads
+    await handlers.status({})
+    assert.equal(usageReads, afterRejected + 1)
     assert.equal((await handlers.redeem(redemption)).outcome, "alreadyRedeemed")
     assert.equal(redemptions, 1)
     assert.equal(store.has("credit-expiry/browser"), false)

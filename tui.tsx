@@ -6,6 +6,7 @@ import { quotaRpc, type QuotaAccount, type QuotaStatus } from "./quota-rpc"
 import { actions, badge, meter, summary, windows } from "./tui-display"
 import { accountActions } from "./tui-actions"
 import { watchQuotaRuns } from "./quota-run-refresh"
+import { inactiveImportRequired } from "./export-errors"
 
 function details(ctx: Plugin.Context, account: QuotaAccount) {
   const { dialog } = ctx.ui
@@ -122,7 +123,7 @@ export default Plugin.define({
             if (message && !signal.aborted) toast.show({ message, variant: "success" })
           } catch (error) {
             if (!signal.aborted) toast.show({ variant: "error", message:
-              error instanceof Error && error.message === "Account transfer requires HTTPS or a local connection." ? error.message
+              error instanceof Error && [inactiveImportRequired, "Account transfer requires HTTPS or a local connection."].includes(error.message) ? error.message
               : action === "Export account" && (error as NodeJS.ErrnoException)?.code === "EEXIST" ? "Choose a new filename; the file already exists."
               : `${action} did not complete. Check the account and try again.` })
           }

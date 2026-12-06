@@ -1,36 +1,13 @@
 import type { Plugin } from "@opencode/plugin"
 import { transferEntry } from "./account-transfer"
-import { legacyLogin, readUsage, redeemCredit, savedLogin, type LegacyLogin } from "./legacy-codex"
+import { legacyLogin, redeemCredit, savedLogin } from "./legacy-codex"
+import { quotaReadings } from "./quota-readings"
 import { creditExpiryCache } from "./credit-expiry-cache"
 import { quotaRpc, type QuotaAccount } from "./quota-rpc"
 import { exportErrors } from "./export-errors"
 
-const rotationWindowFallback = 300_000
-const readings = new Map<string, { accountID: string; expires: number; result: ReturnType<typeof readUsage> }>()
-
-export function reading(id: string, login: LegacyLogin) {
-  const cached = readings.get(id)
-  if (cached && cached.accountID === login.accountID && cached.expires > Date.now()) return cached.result
-  const result = readUsage(login)
-  // Share the pending read even if the network takes longer than the cache lifetime.
-  const entry = { result, accountID: login.accountID, expires: Infinity }
-  readings.set(id, entry)
-  void result.then(({ windows }) => {
-    const remaining = Math.min(100, ...windows.map(w => w.remaining ?? 100))
-    const seconds = remaining <= 1 ? 5 : remaining <= 10 ? 15 : remaining <= 25 ? 30 : 60
-    entry.expires = Date.now() + seconds * 1000
-  }, () => {
-    if (readings.get(id)?.result === result) readings.delete(id)
-  })
-  return result
-}
-
-export async function cachedQuotaWindows(id: string, now: number) {
-  const usage = await readings.get(id)?.result.catch(() => undefined)
-  return usage?.windows.filter(w => now < (w.reset ?? w.observed + rotationWindowFallback)) ?? []
-}
-
 export async function setupQuotaStatus(ctx: Plugin.Context) {
+  const readings = quotaReadings()
   const expiry = creditExpiryCache(ctx.storage)
   async function accounts(activeOnly = false, includeCreditExpiry = false) {
     const [integration, active] = await Promise.all([ctx.integration.get({ integrationID: "openai" }), ctx.integration.connection.active("openai")])
@@ -60,7 +37,7 @@ export async function setupQuotaStatus(ctx: Plugin.Context) {
         return { ...row, identity, description: "Reconnect with Codex browser (legacy)." }
       }
       try {
-        const usage = reading(account.id, login)
+        const usage = readings.read(account.id, login)
         const { identity, description, summary, windows, resetCredits, observed } = await usage
         const creditExpiry = await expiry.read(account.id, identity, resetCredits, includeCreditExpiry, login).catch(() => null)
         return { ...row, identity, description, summary, windows, resetCredits, creditExpiry, observed, state: "ready" }
@@ -70,11 +47,9 @@ export async function setupQuotaStatus(ctx: Plugin.Context) {
     }))
     for (const old of rows) {
       if (old.state !== "reconnect" || !old.identity) continue
-      const matches = rows.filter(row => {
-        if (row.state !== "ready") return false
-        const [email] = JSON.parse(row.identity)
-        return row.identity === old.identity || JSON.stringify([email, ""]) === old.identity
-      })
+      const [email, workspace] = JSON.parse(old.identity)
+      if (!email || !workspace) continue
+      const matches = rows.filter(row => row.state === "ready" && row.identity === old.identity)
       if (matches.length === 1) old.replacementID = matches[0].id
     }
     return rows
@@ -86,9 +61,8 @@ export async function setupQuotaStatus(ctx: Plugin.Context) {
       const { activeOnly, includeCreditExpiry } = input as { activeOnly?: boolean; includeCreditExpiry?: boolean }
       const rows = await accounts(activeOnly, includeCreditExpiry)
       const active = rows.find(row => row.active && row.state === "ready")
-      const expires = active && readings.get(active.id)?.expires
       // Send a duration, not a timestamp: remote client clocks can differ.
-      const refreshAfterMs = expires != null && Number.isFinite(expires) ? Math.max(0, expires - Date.now()) : 60_000
+      const refreshAfterMs = readings.refreshAfterMs(active?.id)
       return { codexAvailable: true, accounts: rows, refreshAfterMs }
     },
     switchAccount: async input => {
@@ -106,7 +80,7 @@ export async function setupQuotaStatus(ctx: Plugin.Context) {
         if (outcome === "reset" || outcome === "alreadyRedeemed") await ctx.storage.remove(`quota/${id}`)
         return { outcome }
       } finally {
-        readings.delete(id)
+        readings.invalidate(id)
         await expiry.clear(id).catch(() => {})
         redeeming.delete(id)
       }
@@ -127,4 +101,5 @@ export async function setupQuotaStatus(ctx: Plugin.Context) {
       }
     },
   })
+  return readings.rotationWindows
 }

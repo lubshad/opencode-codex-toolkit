@@ -81,7 +81,7 @@ export async function setupImageGeneration(ctx: Plugin.Context) {
       description: "Generate or edit one image when the user requests it, using only the active Codex browser sign-in. Wait for the background job result; do not poll or repeat.",
       input: { type: "object", required: ["prompt"], additionalProperties: false, properties: {
         prompt: { type: "string", minLength: 1 }, images: { type: "array", minItems: 1, maxItems: 8, items: { type: "string", minLength: 1 } },
-        path: { type: "string", minLength: 1, description: "Optional output path, relative to the session or absolute. Extension follows image format." },
+        path: { type: "string", minLength: 1, description: "Optional output path, relative to the session or absolute. Saved with a .png extension." },
         model: { type: "string", description: "Omit. Codex uses gpt-image-2." },
       } },
       output: { type: "string" },
@@ -102,26 +102,31 @@ export async function setupImageGeneration(ctx: Plugin.Context) {
         await authorize(toolName, `codex/${active.label}`)
         const session = await ctx.session.get({ sessionID: context.sessionID })
         const cwd = await realpath(session.location.directory)
+        // The invocation owns preparation. Once acknowledged, the job outlives
+        // the invocation; only plugin shutdown cancels the background work.
+        const preparing = AbortSignal.any([context.signal, shutdown.signal])
+        preparing.throwIfAborted()
         const references: Awaited<ReturnType<typeof reference>>[] = []
-        for (const source of request.images ?? []) references.push(await reference(source, cwd, authorize, context.signal))
+        for (const source of request.images ?? []) references.push(await reference(source, cwd, authorize, preparing))
         const job = `image_${randomUUID()}`
         const work = join(outputRoot, context.sessionID, job)
         const target = request.path ? resolve(cwd, request.path) : join(work, "image")
         const parent = await canonical(dirname(target))
+        const file = join(parent, `${basename(target, extname(target))}.png`)
         if (request.path) {
           if (outside(cwd, parent)) await authorize("external_directory", parent)
-          await authorize("edit", join(parent, basename(target)))
+          await authorize("edit", file)
         }
-        await mkdir(work, { recursive: true, mode: 0o700 })
+        preparing.throwIfAborted()
         const run = async () => {
           const bytes = await generateImage(login, request.prompt, references, shutdown.signal)
-          const kind = format(bytes)
-          const file = join(parent, `${basename(target, extname(target))}.${kind === "jpeg" ? "jpg" : kind}`)
-          if (request.path && file !== join(parent, basename(target))) await authorize("edit", file)
-          await mkdir(parent, { recursive: true })
+          shutdown.signal.throwIfAborted()
+          if (format(bytes) !== "png") throw new Error("Codex did not return the requested PNG. No image was saved.")
+          await mkdir(parent, { recursive: true, ...(request.path ? {} : { mode: 0o700 }) })
           const temp = join(parent, `.${job}.tmp`)
           try {
-            await writeFile(temp, bytes, { flag: "wx", mode: 0o600 })
+            await writeFile(temp, bytes, { flag: "wx", mode: 0o600, signal: shutdown.signal })
+            shutdown.signal.throwIfAborted()
             await rename(temp, file)
           } finally { await rm(temp, { force: true }) }
           return `Saved image: ${file}`

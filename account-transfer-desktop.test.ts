@@ -4,6 +4,7 @@ import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { parseTransfer } from "./account-transfer"
+import { exportBackup } from "./account-transfer-client"
 
 let handlers: any
 let client: any
@@ -21,6 +22,27 @@ setupAccountTransferDesktop({
 } as unknown as Parameters<typeof setupAccountTransferDesktop>[0])
 
 const caller = { window: 1, signal: new AbortController().signal }
+
+test("new-file export leaves collisions alone and cleans its reservation on cancellation", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "codex-exclusive-export-"))
+  const controller = new AbortController()
+  let requests = 0
+  const source = { rpc: () => ({ exportAccount: async () => {
+    requests++
+    controller.abort()
+    return { bundle: "fixture" }
+  } }) } as unknown as Parameters<typeof exportBackup>[0]
+  try {
+    const existing = join(directory, "keep.json")
+    await writeFile(existing, "original")
+    assert.equal(await exportBackup(source, "id", existing, "new", controller.signal), "exists")
+    assert.equal(requests, 0)
+    await assert.rejects(exportBackup(source, "id", join(directory, "new.json"), "new", controller.signal))
+    assert.equal(requests, 1)
+    assert.deepEqual(await readdir(directory), ["keep.json"])
+    assert.equal(await readFile(existing, "utf8"), "original")
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})
 const backup = {
   label: "Renamed account", id: "source", integrationID: "openai", active: false,
   value: { type: "oauth", methodID: "chatgpt-browser", access: "test-access", refresh: "test-refresh", expires: 0 },
@@ -97,20 +119,35 @@ test("export replaces the chosen backup after save-dialog confirmation", async (
   }
 })
 
-test("non-browser backups request migration without activation; browser activation failure is reported", async () => {
+test("older imports require an active destination and report the selection returned by the host", async () => {
   let selected = false
+  let current: string | undefined
+  let creates = 0
+  let changedDuringCreate = false
   client = {
     rpc: () => ({
-      accounts: async () => [],
+      accounts: async () => current ? [{ id: current, active: true }] : [],
       restoreProfile: async () => { throw new Error("Profile unavailable") },
     }),
     credential: {
-      create: async () => ({ id: "imported" }),
+      create: async ({ activate }: { activate: boolean }) => {
+        creates++
+        if (changedDuringCreate) current = undefined
+        if (activate || !current) current = "imported"
+        return { id: "imported", active: current === "imported" }
+      },
       update: async () => {},
       activate: async () => { selected = true },
     },
   }
-  assert.equal(await importEntry({ ...backup, value: { ...backup.value, methodID: "chatgpt-token-sharing" } }), "relink")
+  const older = { ...backup, value: { ...backup.value, methodID: "chatgpt-token-sharing" } }
+  await assert.rejects(importEntry(older), /Select a ChatGPT sign-in first/)
+  assert.equal(creates, 0)
+  current = "original"
+  assert.equal(await importEntry(older), "relink")
+  assert.equal(current, "original")
+  changedDuringCreate = true
+  assert.equal(await importEntry(older), "relinkActive")
   assert.equal(selected, false)
   client.credential.activate = async () => { throw new Error("Activation failed") }
   await assert.rejects(importEntry(backup), /could not be selected for chat/)

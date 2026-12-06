@@ -4,10 +4,48 @@ import type { Plugin } from "@opencode/plugin/tui"
 import { actions, badge, meter, summary, windows } from "./tui-display"
 import { accountActions } from "./tui-actions"
 import type { QuotaAccount } from "./quota-rpc"
+import { activeSnapshot } from "./quota-display"
+import { createStore, reconcile } from "solid-js/store"
 
 const weekly = { minutes: 10080, remaining: 0, reset: null, observed: 0, source: "Codex snapshot" as const }
 const account: QuotaAccount = { id: "one", identity: "original", label: "Work", active: true,
   state: "ready", description: "Team", windows: [weekly], resetCredits: 1 }
+
+test("quota badges choose a known short reading; an unavailable snapshot clears stale details", () => {
+  const hour = { ...weekly, minutes: 60, remaining: null }
+  const five = { ...weekly, minutes: 300, remaining: 40 }
+  for (const windows of [[hour, five], [five, hour]]) assert.equal(badge({ ...account, windows }), "Codex · Work · 5h 40%")
+  const [rows, update] = createStore<QuotaAccount[]>([{ ...account, summary: "Old summary", creditExpiry: 99 }])
+  const apply = (next: QuotaAccount) => update(0, prev => reconcile(activeSnapshot(prev, next, false))(prev))
+  apply({ ...account, summary: "Old summary" })
+  assert.equal(rows[0].creditExpiry, 99)
+  apply({ ...account, state: "unavailable", description: "Could not verify usage", identity: "", resetCredits: null })
+  assert.equal(rows[0].summary ?? rows[0].description, "Could not verify usage")
+  assert.equal(rows[0].creditExpiry, undefined)
+})
+
+test("a corrected redirect uses the same terminal attempt; dismissing a pending attempt cancels it", async () => {
+  for (const dismiss of [false, true]) {
+    const inputs = ["bad", dismiss ? undefined : "correct"]
+    const calls: string[] = []
+    let complete = false
+    const perform = accountActions({
+      client: { rpc: () => ({}), integration: { oauth: {
+        connect: async () => { calls.push("connect"); return { data: { attemptID: "one", url: "about:blank", paste: true } } },
+        status: async () => ({ data: { status: complete ? "complete" : "pending" } }),
+        complete: async ({ attemptID, code }: { attemptID: string; code: string }) => {
+          calls.push(`${attemptID}:${code}`)
+          if (code === "bad") throw new Error("invalid redirect")
+          complete = true
+        },
+        cancel: async () => { calls.push("cancel") },
+      } } },
+      ui: { dialog: { prompt: async () => inputs.shift() }, toast: { show() {} } },
+    } as unknown as Plugin.Context, new AbortController().signal)
+    assert.equal(await perform("Add account"), dismiss ? undefined : "Account connected.")
+    assert.deepEqual(calls, ["connect", "one:bad", dismiss ? "cancel" : "one:correct"])
+  }
+})
 
 test("unknown 5h quota is n/a in the menu and details and falls back to weekly in the footer", () => {
   const week = { ...weekly, remaining: 84 }

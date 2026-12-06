@@ -42,7 +42,7 @@ The prompt footer shows `Codex · Work · 5h 72%` for the active account. If the
 
 Details show 5h and weekly **remaining** bars, local reset times, last check, credits, and expiry when reported. An unknown 5h reading appears as `5h: n/a`. **PgUp/PgDn** scroll details in short terminals. Select a command with **↑/↓** and **Enter**: switch, export, reconnect, verify and replace an older sign-in, or redeem a credit, as applicable. Replacement and redemption require confirmation.
 
-In the picker, **Ctrl+A** adds an account and **Ctrl+O** opens the import file picker (Tab also focuses these actions). Browser sign-in supports pasting the redirect URL for remote sessions.
+In the picker, **Ctrl+A** adds an account and **Ctrl+O** opens the import file picker (Tab also focuses these actions). For remote browser sign-in, paste the full redirect URL. If a paste is rejected while authorization is pending, correct it in the same attempt.
 
 **Import:** Browse folders on the machine running the TUI, then select an account `.json` file. Type to filter, **Enter** opens the selected folder or file, `../` goes up, and **Esc** cancels. Importing a compatible account selects it on the connected server.
 
@@ -55,7 +55,7 @@ In the picker, **Ctrl+A** adds an account and **Ctrl+O** opens the import file p
 
 Chat, quota, reset credits, and images use the same OpenCode credential. An existing Codex browser sign-in needs no second login or linked profile. Older token-sharing and device-code credentials show **Reconnect** and are excluded from automatic rotation.
 
-To migrate, choose **Reconnect** on the old account and sign in to the intended workspace. The browser may use the account that is already signed in. **Verify and replace old sign-in** appears only when exactly one verified browser credential matches the known identity. Check the email and workspace in the confirmation before replacing the old sign-in. If there is no verified match, the old sign-in stays saved; if there is no known identity to compare, manage it in OpenCode after verifying the new sign-in yourself.
+To migrate, choose **Reconnect** on the old account and sign in to the intended workspace. The browser may use the account that is already signed in. **Verify and replace old sign-in** appears only when exactly one verified browser credential matches both the old email and the recorded workspace. An email alone never enables removal. Check the email and workspace in the confirmation before replacing the old sign-in. If the workspace is unknown or there is no unique match, the old sign-in stays saved.
 
 ## Read quota and switch accounts
 
@@ -75,7 +75,7 @@ For accounts with credits, the open popover shows **Next credit expires** in loc
 
 ## Move a saved sign-in
 
-Choose **⋯ → Export account** on a ready account to save a single-sign-in JSON file locally on your Desktop machine. On the destination, choose **Import account** or use native `opencode auth import <file>` with the exported file. The Desktop importer accepts an OpenCode JSON export containing exactly one ChatGPT account. It activates an imported browser sign-in for chat; an older supported sign-in is saved for reconnection rather than activated. Encrypted `.codex-account` files from older releases are no longer supported; export again from the source.
+Choose **⋯ → Export account** on a ready account to save a single-sign-in JSON file locally on your Desktop machine. On the destination, choose **Import account** or use native `opencode auth import <file>` with the exported file. The toolkit importer accepts an OpenCode JSON export containing exactly one ChatGPT account. It selects an imported browser sign-in for chat. To import an older sign-in for reconnection, first select a ChatGPT sign-in on the destination; otherwise the toolkit stops before saving. If the selection changes during import and OpenCode selects the older sign-in, the toolkit reports that outcome. Encrypted `.codex-account` files from older releases are no longer supported; export again from the source.
 
 Desktop transfer requires an HTTPS or loopback connection to the OpenCode server. **The JSON is not encrypted and contains live access and refresh tokens.** Keep it private and out of repositories, logs, and chats. Refreshing the same copied sign-in on two servers can invalidate it.
 
@@ -84,6 +84,8 @@ Desktop transfer requires an HTTPS or loopback connection to the OpenCode server
 On the Codex Responses endpoint, the plugin checks HTTP errors, the start of streamed responses, and early WebSocket frames for recognized subscription usage caps. It activates another eligible browser sign-in and lets OpenCode rebuild the request with the new workspace headers. It does not replay once output or tool work begins. A generic HTTP 429 without a recognized Codex cap does not trigger a switch.
 
 Rotation skips accounts with a known exhausted window and cools down a capped account until the reported reset (or five minutes if no reset was supplied). It prefers accounts with at least 10% remaining in every window whose percentage is known, favoring the earliest reset of their most depleted window. Accounts with no known percentages rank ahead of those with known low headroom. If there is no eligible account, the error includes the earliest reported reset when one is known.
+
+If you switch accounts while a request is in flight, a late cap still puts the original account on cooldown. The plugin leaves your newer selection in place and passes through the original cap instead of requesting a retry.
 
 ## Generate or edit an image
 
@@ -97,7 +99,7 @@ For an edit, ask for the changes and provide a reference path or URL. The toolki
 | --- | --- |
 | `prompt` | Required. Describe the image or the edit to make. |
 | `images` | Optional. Supply 1–8 reference images as server-local paths or HTTP(S) URLs. Relative paths resolve from the session directory. PNG, JPEG, WebP, and GIF are supported, up to 20 MiB each. |
-| `path` | Optional. Relative paths resolve from the session directory; absolute paths are also accepted. The final extension follows the actual image format. An existing file at the final path is replaced. |
+| `path` | Optional. Relative paths resolve from the session directory; absolute paths are also accepted. The tool requests PNG and authorizes the final `.png` filename before generation (`cover.jpg` becomes `cover.png`). On success it replaces that file. An unexpected output format is not saved. |
 | `model` | Omit. The plugin uses `gpt-image-2` with the active browser credential and does not accept a model override. |
 
 Without `path`, the output is saved under `~/.local/share/opencode/disk-tmp/opencode/images/<session-id>/<job-id>/` on the server. OpenCode permissions apply to generation, reference reads or downloads, and explicit output paths. Before requesting an image, the job verifies included Codex usage and refuses to generate when it cannot rule out spending paid usage credits. It does not switch accounts or redeem a reset credit for images. Only call the tool when the user asks to generate or edit an image.

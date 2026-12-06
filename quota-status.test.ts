@@ -1,9 +1,10 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { reading } from "./quota-status.ts"
+import { quotaReadings } from "./quota-readings"
 
 test("refresh events share pending reads and use adaptive expiry after completion", async ({ mock }) => {
   let now = 0
+  const { read: reading, refreshAfterMs } = quotaReadings()
   mock.method(Date, "now", () => now)
   let calls = 0
   let respond!: (value: Response) => void
@@ -25,6 +26,7 @@ test("refresh events share pending reads and use adaptive expiry after completio
     respond(payload())
     await pending
     now += ttl * 1000 - 1
+    assert.equal(refreshAfterMs(id), 1)
     assert.equal(reading(id, login), pending)
     now++
     assert.equal(calls, before + 1)

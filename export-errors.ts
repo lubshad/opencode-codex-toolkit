@@ -3,3 +3,5 @@ export const exportErrors = {
 } as const
 
 export type ExportError = keyof typeof exportErrors
+
+export const inactiveImportRequired = "Select a ChatGPT sign-in first so OpenCode can keep the imported older sign-in inactive."

@@ -84,6 +84,12 @@ export async function setupAccountRotation(
     if (reset || !previous?.known || previous.until <= now) {
       await ctx.storage.set(`quota/${id}`, { until: reset ?? now + 300_000, known: !!reset })
     }
+    // A late cap still belongs to the original account, not the new selection.
+    const stillSelected = async () => {
+      const active = await ctx.integration.connection.active("openai")
+      return active?.type === "credential" && active.method === "oauth" && active.id === id
+    }
+    if (!await stillSelected()) return
     const result = await ctx.integration.get({ integrationID: "openai" })
     let earliest = Infinity
     type Account = Extract<typeof result.data.connections[number], { type: "credential" }>
@@ -110,9 +116,9 @@ export async function setupAccountRotation(
     for (const { account } of candidates) {
       const credential = await ctx.integration.connection.resolve(account).catch(() => undefined)
       if (credential?.type !== "oauth" || credential.methodID !== legacyMethod) continue
-      const active = await ctx.integration.connection.active("openai")
-      if (active?.type !== "credential" || active.method !== "oauth") return
-      if (active.id !== account.id) await ctx.credential.activate({ credentialID: account.id })
+      // Reading quotas and resolving candidates may have outlived a manual switch.
+      if (!await stillSelected()) return
+      await ctx.credential.activate({ credentialID: account.id })
       return { switched: true } as const
     }
     return { switched: false, earliest } as const
