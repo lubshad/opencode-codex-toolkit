@@ -4,15 +4,21 @@ import { legacyLogin, readUsage, redeemCredit, savedLogin, type LegacyLogin } fr
 import { quotaRpc, type QuotaAccount } from "./quota-rpc"
 import { exportErrors } from "./export-errors"
 
-const lifetime = 300_000
+const rotationWindowFallback = 300_000
 const readings = new Map<string, { accountID: string; expires: number; result: ReturnType<typeof readUsage> }>()
 
-function reading(id: string, login: LegacyLogin) {
+export function reading(id: string, login: LegacyLogin) {
   const cached = readings.get(id)
   if (cached && cached.accountID === login.accountID && cached.expires > Date.now()) return cached.result
   const result = readUsage(login)
-  readings.set(id, { result, accountID: login.accountID, expires: Date.now() + lifetime })
-  void result.catch(() => {
+  // Share the pending read even if the network takes longer than the cache lifetime.
+  const entry = { result, accountID: login.accountID, expires: Infinity }
+  readings.set(id, entry)
+  void result.then(({ windows }) => {
+    const remaining = Math.min(100, ...windows.map(w => w.remaining ?? 100))
+    const seconds = remaining <= 1 ? 5 : remaining <= 10 ? 15 : remaining <= 25 ? 30 : 60
+    entry.expires = Date.now() + seconds * 1000
+  }, () => {
     if (readings.get(id)?.result === result) readings.delete(id)
   })
   return result
@@ -20,7 +26,7 @@ function reading(id: string, login: LegacyLogin) {
 
 export async function cachedQuotaWindows(id: string, now: number) {
   const usage = await readings.get(id)?.result.catch(() => undefined)
-  return usage?.windows.filter(w => now < (w.reset ?? w.observed + lifetime)) ?? []
+  return usage?.windows.filter(w => now < (w.reset ?? w.observed + rotationWindowFallback)) ?? []
 }
 
 export async function setupQuotaStatus(ctx: Plugin.Context) {

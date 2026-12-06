@@ -74,14 +74,15 @@ async function reference(source: string, cwd: string, authorize: Authorize, sign
 export async function setupImageGeneration(ctx: Plugin.Context) {
   const shutdown = new AbortController()
   await ctx.tool.transform(editor => {
-    const original = editor.get(toolName)
-    editor.add({
-      name: toolName, options: { codemode: true },
-      description: "Generate or edit one image when the user requests it. Uses the active compatible Codex browser sign-in regardless of chat provider, or OpenCode image generation if there is no compatible sign-in. Wait for the background job result; do not poll or repeat.",
+    const alias = "experimental_image_generate"
+    const names = editor.get(alias) ? [toolName, alias] : [toolName]
+    for (const name of names) editor.add({
+      name, options: { codemode: false },
+      description: "Generate or edit one image when the user requests it, using only the active Codex browser sign-in. Wait for the background job result; do not poll or repeat.",
       input: { type: "object", required: ["prompt"], additionalProperties: false, properties: {
         prompt: { type: "string", minLength: 1 }, images: { type: "array", minItems: 1, maxItems: 8, items: { type: "string", minLength: 1 } },
         path: { type: "string", minLength: 1, description: "Optional output path, relative to the session or absolute. Extension follows image format." },
-        model: { type: "string", description: "Omit unless using OpenCode's built-in route. Codex uses gpt-image-2." },
+        model: { type: "string", description: "Omit. Codex uses gpt-image-2." },
       } },
       output: { type: "string" },
       execute: async (input, context) => {
@@ -90,8 +91,7 @@ export async function setupImageGeneration(ctx: Plugin.Context) {
           ? legacyLogin(await ctx.integration.connection.resolve(active))
           : undefined
         if (!active || !login) {
-          if (original) return original.execute(input, context)
-          throw new Error("Image generation requires an active Codex browser (legacy) sign-in or an available OpenCode image model.")
+          throw new Error("Select a Codex browser (legacy) sign-in in Codex Usage. No image request was sent.")
         }
         const request = input as ImageRequest
         if (request.model) throw new Error("An explicit image model is not supported by Codex browser generation. Omit model to use Codex.")
