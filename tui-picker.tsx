@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin/tui"
-import type { ScrollBoxRenderable } from "@opentui/core"
+import type { InputRenderable, ScrollBoxRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { filterAccounts, pickerQuota } from "./tui-display"
 import type { QuotaAccount } from "./quota-rpc"
 
@@ -26,6 +26,15 @@ export function pickAccount(ctx: Plugin.Context, accounts: readonly QuotaAccount
       const height = () => Math.min(Math.max(1, rows().length), Math.max(1, size().height - 10))
       const shortHeading = new Set(accounts.filter(row => row.state === "ready").map(row => pickerQuota(row).window))
       const windowHeading = shortHeading.size === 1 ? [...shortHeading][0] : "Short"
+      let search: InputRenderable | undefined
+
+      onMount(() => {
+        // Match the host's select dialog: focus after the modal has mounted and settled.
+        const focus = setTimeout(() => {
+          if (search && !search.isDestroyed) search.focus()
+        }, 1)
+        onCleanup(() => clearTimeout(focus))
+      })
 
       function updateFilter(value: string) {
         if (value === query()) return
@@ -69,9 +78,10 @@ export function pickAccount(ctx: Plugin.Context, accounts: readonly QuotaAccount
             <text fg={theme().text.base}><b>Codex Usage</b></text>
             <text fg={theme().text.muted} onMouseUp={() => dialog.clear()}>Esc</text>
           </box>
-          <input focused value={query()} placeholder="Filter accounts…"
+          <input ref={el => { search = el }} value={query()} placeholder="Search accounts…"
             textColor={theme().text.base} focusedTextColor={theme().text.base}
             backgroundColor={theme().background.formfield.base} focusedBackgroundColor={theme().background.formfield.focused}
+            cursorColor={theme().text.base} cursorStyle={{ style: "line", blinking: true }}
             placeholderColor={theme().text.muted} onInput={updateFilter} onSubmit={() => choose()} />
           <Show when={aligned() && rows().length > 0}>
             <box flexDirection="row" gap={1} paddingLeft={2} paddingRight={1}>
