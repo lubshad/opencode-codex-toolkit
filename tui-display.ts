@@ -9,11 +9,22 @@ export function windows(account: QuotaAccount) {
 
 export { quotaBadge as badge } from "./quota-display"
 
-export function summary(account: QuotaAccount) {
-  if (account.state !== "ready") return account.description
+export function pickerQuota(account: QuotaAccount) {
+  const ready = account.state === "ready"
   const { short, weekly, name } = windows(account)
-  const percent = (w?: ResetWindow) => w?.remaining == null ? "n/a" : `${w.remaining}%`
-  return `${name} ${percent(short)} · Week ${percent(weekly)} · ${account.resetCredits ?? "n/a"} reset credit${account.resetCredits === 1 ? "" : "s"}`
+  const percent = (w?: ResetWindow) => {
+    if (!ready || w?.remaining == null) return "—"
+    if (w.remaining > 0 && w.remaining < 1) return "<1%"
+    if (w.remaining > 99 && w.remaining < 100) return ">99%"
+    return `${Math.round(w.remaining)}%`
+  }
+  return { short: percent(short), weekly: percent(weekly),
+    credits: !ready || account.resetCredits == null ? "—" : String(account.resetCredits), window: name }
+}
+
+export function filterAccounts(accounts: readonly QuotaAccount[], query: string) {
+  const term = query.trim().toLowerCase()
+  return accounts.filter(account => account.label.toLowerCase().includes(term))
 }
 
 function quotaRow(name: string, w: ResetWindow | undefined, now: number) {

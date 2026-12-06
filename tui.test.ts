@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import type { Plugin } from "@opencode/plugin/tui"
-import { accountDetails, actions, badge, summary } from "./tui-display"
+import { accountDetails, actions, badge, filterAccounts, pickerQuota } from "./tui-display"
 import { accountActions } from "./tui-actions"
 import type { QuotaAccount } from "./quota-rpc"
 import { activeSnapshot } from "./quota-display"
@@ -52,7 +52,7 @@ test("unknown 5h quota is n/a in the menu and details and falls back to weekly i
   for (const readings of [[week], [week, { ...week, minutes: 300, remaining: null }]]) {
     const row = { ...account, windows: readings }
     assert.equal(badge(row), "Codex · Work · Weekly 84%")
-    assert.equal(summary(row), "5h n/a · Week 84% · 1 reset credit")
+    assert.deepEqual(pickerQuota(row), { short: "—", weekly: "84%", credits: "1", window: "5h" })
     assert.equal(accountDetails(row).quota[0].remaining, "Unavailable")
   }
   assert.equal(badge({ ...account, windows: [] }), "Codex · Work")
@@ -60,6 +60,16 @@ test("unknown 5h quota is n/a in the menu and details and falls back to weekly i
   assert.equal(badge({ ...account, windows: [week, { ...weekly, minutes: 300 }] }), "Codex · Work · 5h 0%")
   assert.ok(!actions(account).includes("Switch to this account"))
   assert.deepEqual(actions({ ...account, state: "reconnect", replacementID: "two" }), ["Reconnect", "Verify and replace old sign-in"])
+})
+
+test("account picker filters by label and distinguishes zero from unknown", () => {
+  const other = { ...account, id: "two", label: "Side Workspace", active: false, resetCredits: 0 }
+  assert.deepEqual(filterAccounts([account, other], " WORK "), [account, other])
+  assert.deepEqual(filterAccounts([account, other], "side"), [other])
+  assert.deepEqual(filterAccounts([account, other], "active"), [])
+  assert.deepEqual(pickerQuota(other), { short: "—", weekly: "0%", credits: "0", window: "5h" })
+  assert.equal(pickerQuota({ ...other, windows: [{ ...weekly, remaining: 0.2 }] }).weekly, "<1%")
+  assert.deepEqual(pickerQuota({ ...other, state: "reconnect" }), { short: "—", weekly: "—", credits: "—", window: "5h" })
 })
 
 test("compact account details distinguish exhausted and unavailable quota", () => {
