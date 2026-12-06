@@ -49,7 +49,7 @@ export async function readUsage(login: LegacyLogin, signal?: AbortSignal) {
       reset: Number.isSafeInteger(w.reset_at) ? w.reset_at * 1000 : null })
   }
   const count = data.rate_limit_reset_credits?.available_count
-  return { identity: JSON.stringify([data.email.toLowerCase(), data.account_id]),
+  return { identity: JSON.stringify([data.email.toLowerCase(), data.account_id]), observed,
     summary: [data.email, data.plan_type].filter(Boolean).join(" · "),
     description: [data.email, data.plan_type, data.account_id].filter(Boolean).join(" · "), windows,
     resetCredits: Number.isSafeInteger(count) && count >= 0 ? count as number : null,

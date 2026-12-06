@@ -15,6 +15,7 @@ export type QuotaAccount = {
   replacementID?: string
   resetCredits: number | null
   creditExpiry?: number | null
+  observed?: number
 }
 
 export type QuotaStatus = { codexAvailable: boolean; accounts: QuotaAccount[] }
@@ -31,6 +32,7 @@ const quotaAccounts = {
       description: { type: "string" }, summary: { type: "string" }, identity: { type: "string" },
       active: { type: "boolean" },
       replacementID: { type: "string" },
+      observed: { type: "integer" },
       resetCredits: { anyOf: [{ type: "integer", minimum: 0 }, { type: "null" }] },
       creditExpiry: { anyOf: [{ type: "integer" }, { type: "null" }] },
       windows: {

@@ -61,9 +61,9 @@ export async function setupQuotaStatus(ctx: Plugin.Context) {
       }
       try {
         const usage = reading(account.id, login)
-        const { identity, description, summary, windows, resetCredits } = await usage
+        const { identity, description, summary, windows, resetCredits, observed } = await usage
         const creditExpiry = await expiry.read(account.id, identity, resetCredits, includeCreditExpiry, login).catch(() => null)
-        return { ...row, identity, description, summary, windows, resetCredits, creditExpiry, state: "ready" }
+        return { ...row, identity, description, summary, windows, resetCredits, creditExpiry, observed, state: "ready" }
       } catch {
         return { ...row, state: "unavailable", description: "Could not verify usage. Retry or reconnect." }
       }
