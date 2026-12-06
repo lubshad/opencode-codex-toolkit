@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import type { Plugin } from "@opencode/plugin/tui"
-import { actions, badge, meter } from "./tui-display"
+import { actions, badge, meter, summary, windows } from "./tui-display"
 import { accountActions } from "./tui-actions"
 import type { QuotaAccount } from "./quota-rpc"
 
@@ -9,9 +9,18 @@ const weekly = { minutes: 10080, remaining: 0, reset: null, observed: 0, source:
 const account: QuotaAccount = { id: "one", identity: "original", label: "Work", active: true,
   state: "ready", description: "Team", windows: [weekly], resetCredits: 1 }
 
-test("weekly-only readings stay out of the short footer, and zero quota is distinct from unknown", () => {
-  assert.equal(badge(account), "Codex · Work")
-  assert.equal(badge({ ...account, windows: [weekly, { ...weekly, minutes: 300 }] }), "Codex · Work · 5h 0%")
+test("unknown 5h quota is n/a in the menu and details and falls back to weekly in the footer", () => {
+  const week = { ...weekly, remaining: 84 }
+  for (const readings of [[week], [week, { ...week, minutes: 300, remaining: null }]]) {
+    const row = { ...account, windows: readings }
+    assert.equal(badge(row), "Codex · Work · Weekly 84%")
+    assert.equal(summary(row), "5h n/a · Week 84% · 1 reset credit")
+    const { name, short } = windows(row)
+    assert.equal(meter(name, short), "5h: n/a")
+  }
+  assert.equal(badge({ ...account, windows: [] }), "Codex · Work")
+  assert.equal(badge(account), "Codex · Work · Weekly 0%")
+  assert.equal(badge({ ...account, windows: [week, { ...weekly, minutes: 300 }] }), "Codex · Work · 5h 0%")
   assert.match(meter("Weekly", weekly), /░{16} 0% left/)
   assert.doesNotMatch(meter("Weekly", { ...weekly, remaining: null }), /[░█]|0%/)
   assert.ok(!actions(account).includes("Switch to this account"))

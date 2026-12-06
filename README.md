@@ -17,7 +17,10 @@ Use OpenCode V2 with the [server and Desktop plugin APIs](https://opencode.ai/do
 
 OpenCode resolves the package from npm. One entry loads the server, Desktop, and TUI components; you do not need to run `npm install` in your project or install Bun or the Codex CLI.
 
-Open a session in **OpenCode Desktop**, select the **Codex Usage** badge, and choose **Add account** if you do not already have a compatible sign-in. Use **Codex browser (legacy)** (`chatgpt-browser`), not an OpenAI API key, device-code sign-in, or token-sharing sign-in.
+- **Terminal (TUI):** Run `opencode`, then type **`/codex`**. Use **↑/↓** to select an account and **Enter** to view quota bars, reset times, and account actions.
+- **Desktop:** Open the **Codex Usage** badge in the session header.
+
+In either interface, choose **Add account** if you need a compatible sign-in. Use **Codex browser (legacy)** (`chatgpt-browser`), not an OpenAI API key, device-code sign-in, or token-sharing sign-in.
 
 ## Features
 
@@ -35,11 +38,15 @@ Rotation and `generate_image` run on the connected OpenCode server, where the se
 
 ## Terminal Codex Usage
 
-The prompt footer shows `Codex · Work · 5h 72%` for the active account. If the short window is unknown, only the account name is shown. Open `/codex`, type to filter, and use **↑/↓** and **Enter** to inspect an account without switching. **Esc** returns to the picker, then to the prompt.
+The prompt footer shows `Codex · Work · 5h 72%` for the active account. If the 5h reading is unavailable, it shows the weekly reading instead (for example, `Codex · Work · Weekly 84%`). If neither is known, it shows only `Codex · Work`. Open `/codex`, type to filter, and use **↑/↓** and **Enter** to inspect an account without switching. **Esc** returns to the picker, then to the prompt.
 
-Details show short and weekly **remaining** bars, local reset times, last check, credits, and expiry when reported. **PgUp/PgDn** scroll details in short terminals. Select a command with **↑/↓** and **Enter**: switch, export, reconnect, verify and replace an older sign-in, or redeem a credit, as applicable. Replacement and redemption require confirmation.
+Details show 5h and weekly **remaining** bars, local reset times, last check, credits, and expiry when reported. An unknown 5h reading appears as `5h: n/a`. **PgUp/PgDn** scroll details in short terminals. Select a command with **↑/↓** and **Enter**: switch, export, reconnect, verify and replace an older sign-in, or redeem a credit, as applicable. Replacement and redemption require confirmation.
 
-In the picker, **Ctrl+A** adds an account and **Ctrl+O** imports one (Tab also focuses these actions). Browser sign-in supports pasting the redirect URL for remote sessions. Import and export use paths on the **terminal machine**; export requires a new filename. Importing a compatible browser account selects it on the connected server.
+In the picker, **Ctrl+A** adds an account and **Ctrl+O** opens the import file picker (Tab also focuses these actions). Browser sign-in supports pasting the redirect URL for remote sessions.
+
+**Import:** Browse folders on the machine running the TUI, then select an account `.json` file. Type to filter, **Enter** opens the selected folder or file, `../` goes up, and **Esc** cancels. Importing a compatible account selects it on the connected server.
+
+**Export:** Select **Export account**, browse to the destination folder, and choose **Save here**. Press **Enter** to accept `openai-account.json` or edit the filename. If it already exists, choose another name; the original is never overwritten.
 
 ## Add or migrate an account
 
