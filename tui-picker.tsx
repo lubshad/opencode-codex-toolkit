@@ -13,7 +13,9 @@ const actions = [["ctrl+a", "Add account"], ["ctrl+o", "Import account"]] as con
 export function pickAccount(ctx: Plugin.Context, accounts: readonly QuotaAccount[], current: string | undefined, filter: string) {
   const { dialog } = ctx.ui
   return new Promise<PickerChoice | undefined>(resolve => {
-    dialog.show(() => {
+    // Mount once: the host evaluates dialog.show's render callback reactively.
+    // Reading rows() to initialize the selection must not remount the input on each keystroke.
+    function PickerContent() {
       const size = useTerminalDimensions()
       const theme = () => ctx.theme.surface("dialog")
       const footer = () => ctx.theme.surface("dialog.footer")
@@ -137,7 +139,8 @@ export function pickAccount(ctx: Plugin.Context, accounts: readonly QuotaAccount
           </box>
         </box>
       )
-    }, () => resolve(undefined))
+    }
+    dialog.show(() => <PickerContent />, () => resolve(undefined))
     dialog.set({ centered: true, size: "medium" })
   })
 }
