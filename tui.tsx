@@ -1,41 +1,90 @@
 import { Plugin } from "@opencode/plugin/tui"
-import { createSignal } from "solid-js"
+import { createSignal, For, Show } from "solid-js"
 import { useTerminalDimensions } from "@opentui/solid"
 import type { ScrollBoxRenderable } from "@opentui/core"
 import { quotaRpc, type QuotaAccount, type QuotaStatus } from "./quota-rpc"
-import { actions, badge, meter, summary, windows } from "./tui-display"
+import { accountDetails, actions, badge, summary } from "./tui-display"
 import { accountActions } from "./tui-actions"
 import { watchQuotaRuns } from "./quota-run-refresh"
 import { inactiveImportRequired } from "./export-errors"
 
+const detailsWidth = 60 // OpenCode's medium dialog.
+const detailsPadding = 2
+
 function details(ctx: Plugin.Context, account: QuotaAccount) {
   const { dialog } = ctx.ui
-  const { short, weekly, name } = windows(account)
+  const view = accountDetails(account)
   const options = actions(account).map(value => ({ name: value, value, description: "" }))
-  const lines = [account.summary ?? account.description,
-    ...(account.observed ? [`Last checked ${new Date(account.observed).toLocaleString()}`] : []),
-    ...(account.state === "ready" ? ["", meter(name, short), meter("Weekly", weekly), "",
-      `Reset credits: ${account.resetCredits ?? "unavailable"}`,
-      ...(account.creditExpiry ? [`Next expires ${new Date(account.creditExpiry).toLocaleString()}`] : [])] : [])]
   return new Promise<string | undefined>(resolve => {
     dialog.show(() => {
       const size = useTerminalDimensions()
+      const theme = () => ctx.theme.surface("dialog")
+      const [contentHeight, setContentHeight] = createSignal(1)
+      const width = () => Math.max(1, Math.min(detailsWidth, size().width - 2) - detailsPadding * 2)
+      const inline = () => width() >= 54
+      const divider = () => "─".repeat(width())
       let scroll: ScrollBoxRenderable | undefined
-      const height = () => Math.max(2, Math.min(lines.join("\n").split("\n").length + 2,
-        size().height - options.length - 9))
-      ctx.keymap.layer(() => ({ mode: "global", commands: [
+      const height = () => Math.max(1, Math.min(contentHeight(), size().height - options.length - 8))
+      const overflowing = () => contentHeight() > height()
+      ctx.keymap.layer(() => ({ mode: "global", commands: overflowing() ? [
         { bind: "pageup", run: () => scroll?.scrollBy(-height()) },
         { bind: "pagedown", run: () => scroll?.scrollBy(height()) },
-      ] }))
+      ] : [] }))
       return (
-      <box flexDirection="column" paddingX={2} paddingY={1} gap={1}>
-        <text fg={ctx.theme.text.base}><b>{account.label} · Account actions{account.active ? " · Active" : ""}</b></text>
-        <scrollbox ref={el => { scroll = el }} height={height()}><text fg={ctx.theme.text.base}>{lines.join("\n")}</text></scrollbox>
-        <select focused options={options} height={options.length} showDescription={false}
-          textColor={ctx.theme.text.base} selectedTextColor={ctx.theme.text.base}
-          onSelect={(_index, item) => { if (item) { resolve(item.value); dialog.clear() } }} />
-        <text fg={ctx.theme.text.base}>↑↓ select · Enter · PgUp/Dn details · Esc back</text>
-      </box>
+        <box flexDirection="column" paddingX={detailsPadding} paddingY={1}>
+          <scrollbox ref={el => { scroll = el }} height={height()} scrollbarOptions={{ visible: false }}>
+            <box width="100%" flexDirection="column" flexShrink={0}
+              onSizeChange={function () { setContentHeight(this.height) }}>
+              <box flexDirection="column" backgroundColor={theme().background.raised.base}>
+                <box flexDirection={inline() ? "row" : "column"} gap={inline() ? 1 : 0}>
+                  <text flexGrow={1} flexShrink={1} minWidth={0} wrapMode="char" fg={theme().text.base}><b>{view.title}</b></text>
+                  <Show when={view.checked}>
+                    <text fg={theme().text.muted}>{view.checked}</text>
+                  </Show>
+                </box>
+                <Show when={view.subtitle}>
+                  <text wrapMode="char" fg={theme().text.muted}>{view.subtitle}</text>
+                </Show>
+              </box>
+              <Show when={view.quota.length}>
+                <box marginTop={1} flexDirection="column">
+                  <For each={view.quota}>{row => (
+                    <box flexDirection={inline() ? "row" : "column"} gap={inline() ? 1 : 0}>
+                      <box flexDirection="row" gap={1}>
+                        <text width={7} fg={theme().text.base}><b>{row.name}</b></text>
+                        <Show when={width() >= 34}>
+                          <text width={12} fg={theme().text.base}>
+                            {row.filled}<span style={{ fg: theme().text.faint }}>{row.track}</span>
+                          </text>
+                        </Show>
+                        <text width={13} fg={theme().text.base}>{row.remaining}</text>
+                      </box>
+                      <Show when={row.reset}>
+                        <text flexShrink={1} minWidth={0} fg={theme().text.muted}>{row.reset}</text>
+                      </Show>
+                    </box>
+                  )}</For>
+                </box>
+                <text fg={theme().border.base}>{divider()}</text>
+                <box flexDirection={inline() ? "row" : "column"} gap={inline() ? 2 : 0}>
+                  <text fg={theme().text.base}><b>{view.credits}</b></text>
+                  <Show when={view.expiry}>
+                    <text flexShrink={1} minWidth={0} fg={theme().text.muted}>{view.expiry}</text>
+                  </Show>
+                </box>
+              </Show>
+            </box>
+          </scrollbox>
+          <text fg={theme().border.base}>{divider()}</text>
+          <select focused options={options} height={options.length} showDescription={false}
+            backgroundColor={theme().background.base} textColor={theme().text.base}
+            focusedBackgroundColor={theme().background.base} focusedTextColor={theme().text.base}
+            selectedBackgroundColor={theme().background.action.primary.focused}
+            selectedTextColor={theme().text.action.primary.focused}
+            onSelect={(_index, item) => { if (item) { resolve(item.value); dialog.clear() } }} />
+          <text fg={theme().border.base}>{divider()}</text>
+          <text fg={theme().text.muted}>↑↓ Select · Enter Confirm · Esc Back{overflowing() ? "\nPgUp/PgDn Scroll details" : ""}</text>
+        </box>
       )
     }, () => resolve(undefined))
     dialog.set({ centered: true, size: "medium" })
