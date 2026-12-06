@@ -1,10 +1,13 @@
 import { Plugin, Slot, Style } from "@opencode/plugin/gui"
+import { redeemResetCredit, replaceSignIn } from "./account-operations"
 import { createEffect, createSignal, For, getOwner, onCleanup, onMount, runWithOwner, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { accountTransferIpc, setupAccountTransferDesktop } from "./account-transfer-desktop"
-import { exportErrors } from "./export-errors"
+import { exportErrors, inactiveImportRequired } from "./export-errors"
 import { pollQuotaSignIn } from "./quota-refresh"
 import { watchQuotaRuns } from "./quota-run-refresh"
+import { activeSnapshot, quotaBadge } from "./quota-display"
+import { beginBrowserSignIn } from "./browser-sign-in"
 import { quotaRpc, type QuotaAccount, type QuotaStatus, type ResetWindow } from "./quota-rpc"
 import styles from "./quota-header.css?inline"
 
@@ -87,17 +90,7 @@ export default Plugin.define({
         const [transferBusy, setTransferBusy] = createSignal(false)
         const [switching, setSwitching] = createSignal<string>()
         const [transferStatus, setTransferStatus] = createSignal("")
-        const retryKeys = new Map<string, string>()
-        const badge = () => {
-          const account = accounts.find(account => account.active)
-          if (!account) return "Codex Usage"
-          const label = `Codex · ${account.label}`
-          const window = account.windows.filter(window => window.remaining != null)
-            .sort((a, b) => a.minutes - b.minutes)[0]
-          if (!window) return label
-          const name = window.minutes === 10080 ? "Weekly" : windowDuration(window.minutes)
-          return `${label} · ${name} ${window.remaining}%`
-        }
+        const badge = () => quotaBadge(accounts.find(account => account.active))
 
         type RefreshOptions = { activeOnly?: boolean; includeCreditExpiry?: boolean }
         let current: { refresh(force?: boolean, options?: RefreshOptions): Promise<void>; owner: NonNullable<ReturnType<typeof getOwner>> } | undefined
@@ -132,10 +125,8 @@ export default Plugin.define({
               runs.observed(result.refreshAfterMs)
               if (activeOnly) {
                 const [updated] = result.accounts
-                if (updated) setAccounts(account => account.id === updated.id && account.active, previous => ({
-                  ...updated, creditExpiry: includeCreditExpiry || updated.resetCredits !== previous.resetCredits
-                    ? updated.creditExpiry : previous.creditExpiry,
-                }))
+                if (updated) setAccounts(account => account.id === updated.id && account.active,
+                  previous => reconcile(activeSnapshot(previous, updated, includeCreditExpiry))(previous))
                 return
               }
               setAccounts(reconcile(result.accounts))
@@ -211,21 +202,19 @@ export default Plugin.define({
           const scope = current
           if (!scope || loginBusy()) return
           const oauth = input.session.server.client.integration.oauth
-          const integrationID = "openai"
           popover.hidePopover()
           runWithOwner(scope.owner, () => ctx.dialogs.open(dialog => {
-            const [attempt, setAttempt] = createSignal<{ attemptID: string; url: string; paste?: boolean }>()
+            const [attempt, setAttempt] = createSignal<Awaited<ReturnType<typeof beginBrowserSignIn>>>()
             const [callback, setCallback] = createSignal("")
             const [busy, setBusy] = createSignal(false)
             const [error, setError] = createSignal("")
             let dismissed = false
             let checking = false
             const active = () => !dismissed && current === scope
-            const cancel = (attemptID: string) => void oauth.cancel({ integrationID, attemptID }).catch(() => {})
             onCleanup(() => {
               dismissed = true
               const login = attempt()
-              if (login) cancel(login.attemptID)
+              void login?.cancel()
               setCallback("")
             })
 
@@ -234,11 +223,10 @@ export default Plugin.define({
               setBusy(true)
               setError("")
               try {
-                const { data } = await oauth.connect({ integrationID, methodID: "chatgpt-browser",
-                  ...(account ? { label: `${account.label} (browser)` } : {}) })
-                if (!active()) return cancel(data.attemptID)
-                setAttempt(data)
-                ctx.system.openExternal(data.url)
+                const login = await beginBrowserSignIn(oauth, account?.label)
+                if (!active()) return login.cancel()
+                setAttempt(login)
+                ctx.system.openExternal(login.url)
               } catch {
                 if (active()) setError("Could not open browser sign-in. Try again.")
               } finally { setBusy(false) }
@@ -249,11 +237,11 @@ export default Plugin.define({
               if (!login || checking || !active()) return
               checking = true
               try {
-                const { data } = await oauth.status({ integrationID, attemptID: login.attemptID })
-                if (!active() || attempt() !== login || data.status === "pending") return
+                const status = await login.status()
+                if (!active() || attempt() !== login || status === "pending") return
                 setAttempt(undefined)
                 setCallback("")
-                if (data.status !== "complete") {
+                if (status !== "complete") {
                   setError("Sign-in did not complete. Try again.")
                   return
                 }
@@ -271,7 +259,7 @@ export default Plugin.define({
               setBusy(true)
               setError("")
               try {
-                await oauth.complete({ integrationID, attemptID: login.attemptID, code: callback().trim() })
+                await login.submit(callback())
                 setCallback("")
                 await checkStatus()
               } catch {
@@ -317,13 +305,7 @@ export default Plugin.define({
           if (!confirmed) return
           setLoginBusy(true)
           try {
-            const latest = await client.rpc(quotaRpc).accounts({}) as QuotaAccount[]
-            const old = latest.find(row => row.id === account.id)
-            if (!old || old.replacementID !== replacement.id || !latest.some(row => row.id === replacement.id && row.identity === replacement.identity))
-              throw new Error("Replacement changed")
-            await client.credential.update({ credentialID: replacement.id, label: old.label })
-            if (old.active) await client.credential.activate({ credentialID: replacement.id })
-            await client.credential.remove({ credentialID: old.id })
+            await replaceSignIn(client, account.id, replacement)
             setTransferStatus("Old sign-in replaced.")
           } catch { setTransferStatus("Could not finish replacement. Check both accounts and retry.") }
           finally { setLoginBusy(false); await scope.refresh(true) }
@@ -332,7 +314,7 @@ export default Plugin.define({
         async function useCredit(account: QuotaAccount) {
           const scope = current
           if (!scope || pending()[account.id]) return
-          const rpc = input.session.server.client.rpc(quotaRpc)
+          const client = input.session.server.client
           popover.hidePopover()
           const confirmed = await runWithOwner(scope.owner, () => ctx.dialogs.confirm({
             title: "Use a reset credit?",
@@ -349,16 +331,13 @@ export default Plugin.define({
           if (!confirmed || pending()[account.id]) return
 
           const revision = popoverRevision
-          const key = retryKeys.get(account.id) ?? crypto.randomUUID()
-          retryKeys.set(account.id, key)
           setPending(previous => ({ ...previous, [account.id]: "credit" }))
           setFeedback(previous => ({ ...previous, [account.id]: undefined }))
           try {
-            const result = await rpc.redeem({ id: account.id, identity: account.identity, idempotencyKey: key }) as { outcome: string }
+            const outcome = await redeemResetCredit(client, account)
             if (current === scope && revision === popoverRevision) {
-              setFeedback(previous => ({ ...previous, [account.id]: outcomes[result.outcome] }))
+              setFeedback(previous => ({ ...previous, [account.id]: outcomes[outcome] }))
             }
-            retryKeys.delete(account.id)
           } catch {
             if (revision !== popoverRevision || current !== scope) return
             setFeedback(previous => ({
@@ -385,11 +364,13 @@ export default Plugin.define({
             if (result === "exported") setTransferStatus("Account JSON saved.")
             if (result === "imported") setTransferStatus("Browser account imported and selected for chat.")
             if (result === "relink") setTransferStatus("Older account imported. Reconnect it with Codex browser (legacy) to use it.")
+            if (result === "relinkActive") setTransferStatus("OpenCode selected the imported older sign-in. Reconnect it or select another account.")
             if (!account && result !== "cancelled") await scope.refresh(true)
           } catch (error) {
             const message = error instanceof Error ? error.message : ""
             const friendly = [
               ...Object.values(exportErrors),
+              inactiveImportRequired,
               "Account transfer requires HTTPS or a local connection.",
               "Could not save the backup. Choose a new file in a writable folder.",
               "Choose an OpenCode JSON export containing one ChatGPT account.",

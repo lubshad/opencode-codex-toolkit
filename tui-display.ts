@@ -7,14 +7,7 @@ export function windows(account: QuotaAccount) {
   return { short, weekly, name }
 }
 
-export function badge(account?: QuotaAccount) {
-  if (!account) return "Codex Usage"
-  const { short, weekly, name } = windows(account)
-  const label = `Codex · ${account.label}`
-  if (short?.remaining != null) return `${label} · ${name} ${short.remaining}%`
-  if (weekly?.remaining != null) return `${label} · Weekly ${weekly.remaining}%`
-  return label
-}
+export { quotaBadge as badge } from "./quota-display"
 
 export function summary(account: QuotaAccount) {
   if (account.state !== "ready") return account.description
