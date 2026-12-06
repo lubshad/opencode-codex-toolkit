@@ -32,6 +32,14 @@ function resetLabel(reset: number | null) {
   return `Resets in ${duration}`
 }
 
+function checkedTime(timestamp: number) {
+  const date = new Date(timestamp)
+  return date.toLocaleString(undefined, {
+    ...(date.toDateString() !== new Date().toDateString() ? { dateStyle: "short" as const } : {}),
+    timeStyle: "short",
+  })
+}
+
 function UsageWindow(props: { name: string; window: ResetWindow }) {
   const remaining = () => props.window.remaining
   return (
@@ -47,7 +55,6 @@ function UsageWindow(props: { name: string; window: ResetWindow }) {
       <Show when={props.window.reset != null}>
         <small>Reset at {new Date(props.window.reset ?? 0).toLocaleString()}</small>
       </Show>
-      <small>{props.window.source} · observed {new Date(props.window.observed).toLocaleString()}</small>
     </div>
   )
 }
@@ -433,11 +440,16 @@ export default Plugin.define({
                   return (
                     <div class="codex-usage-account">
                       <div class="codex-usage-row">
-                        <h3>{account.label}</h3>
+                        <div class="codex-usage-account-name">
+                          <h3>{account.label}</h3>
+                          <Show when={account.active}><small class="codex-usage-active">Active</small></Show>
+                        </div>
                         <div class="codex-usage-account-actions">
-                          <Show when={account.active}><small>Active</small></Show>
                           <Show when={switching() === id}><small role="status">Switching…</small></Show>
                           <Show when={account.state === "ready"}>
+                            <Show when={account.observed ?? account.windows[0]?.observed}>{observed =>
+                              <small title={new Date(observed()).toLocaleString()}>Last checked {checkedTime(observed())}</small>}
+                            </Show>
                             <details class="codex-usage-account-menu" name={accountMenuGroup}>
                               <summary aria-label={`Actions for ${account.label}`}>⋯</summary>
                               <div class="codex-usage-menu-items">

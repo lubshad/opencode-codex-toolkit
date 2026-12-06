@@ -74,10 +74,21 @@
   width: 100%;
 }
 
+.codex-usage-account-name,
 .codex-usage-account-actions {
   display: flex;
   align-items: center;
   gap: 8px;
+  max-width: 100%;
+}
+
+.codex-usage-active {
+  padding: 0 6px;
+  border: 1px solid var(--border-weak-base, GrayText);
+  border-radius: 1em;
+}
+
+.codex-usage-account-actions {
   margin-left: auto;
 }
 
