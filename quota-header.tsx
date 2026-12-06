@@ -128,7 +128,7 @@ export default Plugin.define({
             const request = ++revision
             loading = activeOnly ? "active" : "all"
             try {
-              const result = await client.rpc(quotaRpc).status(activeOnly ? { activeOnly } : {}) as QuotaStatus
+              const result = await client.rpc(quotaRpc).status({ activeOnly, includeCreditExpiry: !!popover?.matches(":popover-open") }) as QuotaStatus
               if (current !== scope || request !== revision) return
               if (activeOnly) {
                 const [updated] = result.accounts
@@ -167,7 +167,7 @@ export default Plugin.define({
           const bounds = trigger.getBoundingClientRect()
           popover.style.setProperty("--codex-usage-top", `${bounds.bottom + 6}px`)
           popover.style.setProperty("--codex-usage-right", `${Math.max(8, innerWidth - bounds.right)}px`)
-          void current?.refresh()
+          void current?.refresh(true)
         }
 
         function closeAccountMenu(event: MouseEvent) {
@@ -413,13 +413,15 @@ export default Plugin.define({
               </ui.Button>
             </span>
             <section ref={popover} popover="auto" aria-label="Codex Usage" class="codex-usage" on:beforetoggle={onPopoverToggle}>
-              <h2>Codex Usage</h2>
-              <div class="codex-usage-toolbar" role="group" aria-label="Account actions">
-                <ui.Button variant="contrast" size="small" disabled={loginBusy()} onClick={() => startLogin()}>Add account</ui.Button>
-                <ui.Button variant="ghost" size="small" disabled={transferBusy()} onClick={() => void transferAccount()}>
-                  Import account
-                </ui.Button>
-              </div>
+              <header class="codex-usage-row">
+                <h2>Codex Usage</h2>
+                <div class="codex-usage-toolbar" role="group" aria-label="Account actions">
+                  <ui.Button variant="contrast" size="small" disabled={loginBusy()} onClick={() => startLogin()}>Add account</ui.Button>
+                  <ui.Button variant="ghost" size="small" disabled={transferBusy()} onClick={() => void transferAccount()}>
+                    Import account
+                  </ui.Button>
+                </div>
+              </header>
               <Show when={transferStatus()}><p role="status">{transferStatus()}</p></Show>
               <For each={accounts}>
                 {account => {
@@ -474,6 +476,9 @@ export default Plugin.define({
                              </ui.Button>
                            </Show>
                          </div>
+                         <Show when={account.creditExpiry}>{expiry =>
+                           <small>Next credit expires: {new Date(expiry()).toLocaleString()}</small>}
+                         </Show>
                        </Show>
                       <Show when={feedback()[id]}><p role="status">{feedback()[id]}</p></Show>
                     </div>

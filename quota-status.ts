@@ -1,6 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 import { transferEntry } from "./account-transfer"
 import { legacyLogin, readUsage, redeemCredit, savedLogin, type LegacyLogin } from "./legacy-codex"
+import { creditExpiryCache } from "./credit-expiry-cache"
 import { quotaRpc, type QuotaAccount } from "./quota-rpc"
 import { exportErrors } from "./export-errors"
 
@@ -30,7 +31,8 @@ export async function cachedQuotaWindows(id: string, now: number) {
 }
 
 export async function setupQuotaStatus(ctx: Plugin.Context) {
-  async function accounts(activeOnly = false) {
+  const expiry = creditExpiryCache(ctx.storage)
+  async function accounts(activeOnly = false, includeCreditExpiry = false) {
     const [integration, active] = await Promise.all([ctx.integration.get({ integrationID: "openai" }), ctx.integration.connection.active("openai")])
     const activeID = active?.type === "credential" ? active.id : undefined
     const available = integration.data.connections.flatMap(account =>
@@ -58,8 +60,10 @@ export async function setupQuotaStatus(ctx: Plugin.Context) {
         return { ...row, identity, description: "Reconnect with Codex browser (legacy)." }
       }
       try {
-        const { identity, description, summary, windows, resetCredits } = await reading(account.id, login)
-        return { ...row, identity, description, summary, windows, resetCredits, state: "ready" }
+        const usage = reading(account.id, login)
+        const { identity, description, summary, windows, resetCredits } = await usage
+        const creditExpiry = await expiry.read(account.id, identity, resetCredits, includeCreditExpiry, login).catch(() => null)
+        return { ...row, identity, description, summary, windows, resetCredits, creditExpiry, state: "ready" }
       } catch {
         return { ...row, state: "unavailable", description: "Could not verify usage. Retry or reconnect." }
       }
@@ -78,7 +82,10 @@ export async function setupQuotaStatus(ctx: Plugin.Context) {
   const redeeming = new Set<string>()
   await ctx.rpc.register(quotaRpc, {
     accounts: () => accounts(),
-    status: async input => ({ codexAvailable: true, accounts: await accounts((input as { activeOnly?: boolean }).activeOnly) }),
+    status: async input => {
+      const { activeOnly, includeCreditExpiry } = input as { activeOnly?: boolean; includeCreditExpiry?: boolean }
+      return { codexAvailable: true, accounts: await accounts(activeOnly, includeCreditExpiry) }
+    },
     switchAccount: async input => {
       const { id } = input as { id: string }
       await savedLogin(ctx, id)
@@ -95,6 +102,7 @@ export async function setupQuotaStatus(ctx: Plugin.Context) {
         return { outcome }
       } finally {
         readings.delete(id)
+        await expiry.clear(id).catch(() => {})
         redeeming.delete(id)
       }
     },

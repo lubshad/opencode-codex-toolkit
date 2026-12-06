@@ -18,7 +18,7 @@ export async function savedLogin(ctx: Plugin.Context, id: string) {
   return login
 }
 
-type Endpoint = "wham/usage" | "wham/rate-limit-reset-credits/consume" | "codex/images/generations" | "codex/images/edits"
+type Endpoint = "wham/usage" | "wham/rate-limit-reset-credits" | "wham/rate-limit-reset-credits/consume" | "codex/images/generations" | "codex/images/edits"
 
 async function api(login: LegacyLogin, endpoint: Endpoint, body?: object, signal?: AbortSignal) {
   const timeout = AbortSignal.timeout(endpoint.startsWith("codex/images/") ? 30 * 60_000 : 15_000)
@@ -56,6 +56,20 @@ export async function readUsage(login: LegacyLogin, signal?: AbortSignal) {
     included: data.rate_limit?.allowed === true && data.rate_limit.limit_reached === false &&
       data.spend_control?.reached !== true && windows.length > 0 && windows.every(w => w.remaining !== null && w.remaining > 0),
     noPaidCredits: data.credits?.has_credits === false && data.credits?.unlimited === false }
+}
+
+export async function availableCreditExpiries(login: LegacyLogin) {
+  const data = await api(login, "wham/rate-limit-reset-credits")
+  if (!Array.isArray(data?.credits)) throw new Error("Credit details unavailable.")
+  const credits: { id: string; expiry: number | null }[] = []
+  for (const credit of data.credits) {
+    if (credit?.status !== "available") continue
+    const expiry = credit.expires_at === null ? null : Date.parse(credit.expires_at)
+    if (typeof credit.id !== "string" || !credit.id || (expiry !== null && !Number.isFinite(expiry)))
+      throw new Error("Incomplete credit details.")
+    credits.push({ id: credit.id, expiry })
+  }
+  return credits
 }
 
 export async function redeemCredit(login: LegacyLogin, identity: string, key: string) {
