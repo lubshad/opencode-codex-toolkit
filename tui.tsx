@@ -3,8 +3,9 @@ import { createSignal, For, Show } from "solid-js"
 import { useTerminalDimensions } from "@opentui/solid"
 import type { ScrollBoxRenderable } from "@opentui/core"
 import { quotaRpc, type QuotaAccount, type QuotaStatus } from "./quota-rpc"
-import { accountDetails, actions, badge, summary } from "./tui-display"
+import { accountDetails, actions, badge } from "./tui-display"
 import { accountActions } from "./tui-actions"
+import { pickAccount } from "./tui-picker"
 import { watchQuotaRuns } from "./quota-run-refresh"
 import { inactiveImportRequired } from "./export-errors"
 
@@ -140,29 +141,13 @@ export default Plugin.define({
           if (!loading.signal.aborted) dialog.clear()
         }
         while (!signal.aborted) {
-          let globalAction: string | undefined
-          const previous = filter
-          // Select has no initial-query prop. Retain the last filter as an explicit,
-          // clearable scope on back; typing a new query replaces that scope.
-          const choice = await dialog.select({
-            title: "Codex Usage", current,
-            placeholder: previous ? `Filtered: ${previous} · type to replace` : accounts.length ? "Filter accounts…" : "No saved accounts",
-            options: accounts.map(a => ({ title: `${a.label}${a.active ? " · Active" : ""}`, value: a.id, description: summary(a) })),
-            search(query, rows) {
-              filter = query || previous
-              return rows.filter(r => r.title.toLowerCase().includes(filter.toLowerCase()))
-            },
-            actions: [
-              ["ctrl+a", "Add account"], ["ctrl+o", "Import account"], ...(previous ? [["ctrl+u", "Clear filter"]] : []),
-            ].map(([bind, title]) => ({ bind, title, selection: "none" as const,
-              onTrigger() { globalAction = title; dialog.clear() } })),
-          })
-          if (signal.aborted) break
-          if (globalAction === "Clear filter") { filter = ""; continue }
-          if (!globalAction && choice === undefined) break
-          let action = globalAction
-          const account = accounts.find(a => a.id === choice)
-          if (!action && account) {
+          const choice = await pickAccount(ctx, accounts, current, filter)
+          if (!choice || signal.aborted) break
+          filter = choice.filter
+          let action: string | undefined
+          const account = "accountID" in choice ? accounts.find(a => a.id === choice.accountID) : undefined
+          if ("action" in choice) action = choice.action
+          else if (account) {
             current = account.id
             action = await details(ctx, account)
           }
