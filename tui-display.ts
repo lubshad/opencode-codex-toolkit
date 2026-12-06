@@ -3,14 +3,17 @@ import type { QuotaAccount, ResetWindow } from "./quota-rpc"
 export function windows(account: QuotaAccount) {
   const short = account.windows.filter(w => w.minutes < 10080).sort((a, b) => a.minutes - b.minutes)[0]
   const weekly = account.windows.find(w => w.minutes === 10080)
-  const name = short ? (short.minutes % 60 ? `${short.minutes}m` : `${short.minutes / 60}h`) : "Short"
+  const name = short ? (short.minutes % 60 ? `${short.minutes}m` : `${short.minutes / 60}h`) : "5h"
   return { short, weekly, name }
 }
 
 export function badge(account?: QuotaAccount) {
   if (!account) return "Codex Usage"
-  const { short, name } = windows(account)
-  return `Codex · ${account.label}${short?.remaining != null ? ` · ${name} ${short.remaining}%` : ""}`
+  const { short, weekly, name } = windows(account)
+  const label = `Codex · ${account.label}`
+  if (short?.remaining != null) return `${label} · ${name} ${short.remaining}%`
+  if (weekly?.remaining != null) return `${label} · Weekly ${weekly.remaining}%`
+  return label
 }
 
 export function summary(account: QuotaAccount) {
@@ -21,6 +24,7 @@ export function summary(account: QuotaAccount) {
 }
 
 export function meter(name: string, w?: ResetWindow, now = Date.now()) {
+  if (name === "5h" && w?.remaining == null) return "5h: n/a"
   if (!w) return `${name}: unavailable`
   const cells = Math.max(0, Math.min(16, Math.round((w.remaining ?? 0) * 16 / 100)))
   const bar = w.remaining == null ? "remaining unavailable" : `${"█".repeat(cells)}${"░".repeat(16 - cells)} ${w.remaining}% left`

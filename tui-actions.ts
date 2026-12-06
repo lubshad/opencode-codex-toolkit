@@ -1,8 +1,8 @@
 import type { Plugin } from "@opencode/plugin/tui"
 import { spawn } from "node:child_process"
 import { open, unlink } from "node:fs/promises"
-import { homedir } from "node:os"
 import { join } from "node:path"
+import { browseBackup } from "./tui-file-picker"
 import { checkTransferTransport, importBackup, readBackup } from "./account-transfer-client"
 import { quotaRpc, type QuotaAccount } from "./quota-rpc"
 
@@ -63,10 +63,6 @@ async function signIn(ctx: Plugin.Context, signal: AbortSignal, account?: QuotaA
 export function accountActions(ctx: Plugin.Context, signal: AbortSignal) {
   const keys = new Map<string, string>()
   const { dialog } = ctx.ui
-  const filePath = async (title: string) => {
-    const input = (await dialog.prompt({ title, placeholder: "~/openai-account.json" }))?.trim()
-    return input?.startsWith("~/") ? join(homedir(), input.slice(2)) : input
-  }
   return async (action: string, account?: QuotaAccount): Promise<string | undefined> => {
     const client = ctx.client
     const rpc = client.rpc(quotaRpc)
@@ -83,7 +79,7 @@ export function accountActions(ctx: Plugin.Context, signal: AbortSignal) {
     }
     if (action === "Add account" || action === "Reconnect") return signIn(ctx, signal, account)
     if (action === "Import account") {
-      const path = await filePath("Import account from local JSON file")
+      const path = await browseBackup(ctx, "import", signal)
       if (!path) return
       const result = await importBackup(client, await readBackup(path), signal)
       return result === "relink" ? "Imported. Reconnect this older sign-in." : "Account imported and selected."
@@ -95,14 +91,35 @@ export function accountActions(ctx: Plugin.Context, signal: AbortSignal) {
       return `Switched to ${account.label}.`
     }
     if (action === "Export account") {
-      const path = await filePath("Export account to a new local JSON file")
-      if (!path) return
-      const { bundle } = await rpc.exportAccount({ id }, opts) as { bundle: string }
-      const file = await open(path, "wx", 0o600)
-      try { await file.writeFile(bundle, { signal }) }
-      catch (error) { await unlink(path).catch(() => {}); throw error }
-      finally { await file.close() }
-      return "Account JSON saved."
+      const folder = await browseBackup(ctx, "export", signal)
+      if (!folder) return
+      let value = "openai-account.json"
+      let description = folder
+      while (!signal.aborted) {
+        const name = (await dialog.prompt({ title: "Save account JSON", description, value }))?.trim()
+        if (name === undefined || signal.aborted) return
+        value = name
+        if (!name || /[\\/:\x00-\x1f]/.test(name) || !/\.json$/i.test(name)) {
+          description = `Enter a .json filename in ${folder}.`
+          continue
+        }
+        const path = join(folder, name)
+        const file = await open(path, "wx", 0o600).catch(error => {
+          if (error.code !== "EEXIST") throw error
+          return undefined
+        })
+        if (!file) { description = `${name} already exists. Choose another filename in ${folder}.`; continue }
+        try {
+          const { bundle } = await rpc.exportAccount({ id }, opts) as { bundle: string }
+          await file.writeFile(bundle, { signal })
+        } catch (error) {
+          await file.close()
+          await unlink(path).catch(() => {})
+          throw error
+        }
+        await file.close()
+        return "Account JSON saved."
+      }
     }
     if (action === "Use a reset credit") {
       if (!await dialog.confirm({ title: "Use a reset credit?", message: `Spend one credit to reset limits for ${account.label}?`,
