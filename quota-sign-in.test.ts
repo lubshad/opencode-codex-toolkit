@@ -22,6 +22,8 @@ test("one browser credential serves quota, transfers, credit resets and images w
   let credits = false
   let images = 0
   let redemptions = 0
+  let detailReads = 0
+  const expiry = Date.now() + 86_400_000
   const original = globalThis.fetch
   globalThis.fetch = (async (url: string, init: RequestInit) => {
     const headers = new Headers(init.headers)
@@ -29,10 +31,19 @@ test("one browser credential serves quota, transfers, credit resets and images w
     assert.equal(headers.get("chatgpt-account-id"), "workspace")
     assert.equal(init.redirect, "error")
     const path = new URL(url).pathname
+    if (path.endsWith("/rate-limit-reset-credits")) {
+      detailReads++
+      return Response.json({ credits: [
+        { id: "later", status: "available", expires_at: new Date(expiry + 1000).toISOString() },
+        { status: "redeemed", expires_at: new Date(expiry - 1000).toISOString() },
+        { id: "first", status: "available", expires_at: new Date(expiry).toISOString() },
+        { id: "unlimited", status: "available", expires_at: null },
+      ] })
+    }
     if (path.endsWith("/usage")) return Response.json({ account_id: "workspace", email: "owner@example.test", plan_type: "plus",
       rate_limit: { allowed: true, limit_reached: false, primary_window: { limit_window_seconds: 18000, used_percent: 10 } },
       credits: { has_credits: credits, unlimited: false }, spend_control: { reached: false },
-      rate_limit_reset_credits: { available_count: 1 } })
+      rate_limit_reset_credits: { available_count: 3 } })
     const body = JSON.parse(String(init.body))
     if (path.endsWith("/consume")) {
       ++redemptions
@@ -45,16 +56,26 @@ test("one browser credential serves quota, transfers, credit resets and images w
     return Response.json({ data: [{ b64_json: "dGVzdA==" }] })
   }) as typeof fetch
   try {
-    await setupQuotaStatus({
+    const store = new Map()
+    const setup = () => setupQuotaStatus({
       integration: { get: async () => ({ data: { connections: credentials } }), connection: {
         active: async () => credentials[0], resolve: async (account: { id: string }) => account.id === "browser" ? value :
           { ...value, methodID: "chatgpt-token-sharing", metadata: { email: oldEmail } },
       } },
-      storage: { get: async () => undefined, remove: async () => {} },
+      storage: { get: async (key: string) => store.get(key), set: async (key: string, value: unknown) => store.set(key, value),
+        remove: async (key: string) => store.delete(key) },
       rpc: { register: (_contract: unknown, methods: typeof handlers) => { handlers = methods } },
     } as unknown as Plugin.Context)
+    await setup()
     const [ready, old] = (await handlers.status({})).accounts
     assert.equal(ready.state, "ready")
+    assert.equal(detailReads, 0)
+    for (let i = 0; i < 2; i++)
+      assert.equal((await handlers.status({ includeCreditExpiry: true })).accounts[0].creditExpiry, expiry)
+    assert.equal(detailReads, 1)
+    await setup()
+    assert.equal((await handlers.status({ includeCreditExpiry: true })).accounts[0].creditExpiry, expiry)
+    assert.equal(detailReads, 1)
     assert.equal(ready.summary, "owner@example.test · plus")
     assert.match(ready.description, /workspace/)
     assert.equal(ready.windows[0].remaining, 90)
@@ -69,6 +90,7 @@ test("one browser credential serves quota, transfers, credit resets and images w
     await assert.rejects(handlers.redeem({ ...redemption, identity: oldEmail }))
     assert.equal((await handlers.redeem(redemption)).outcome, "alreadyRedeemed")
     assert.equal(redemptions, 1)
+    assert.equal(store.has("credit-expiry/browser"), false)
     const edit = () => generateImage(login, "edit", [{ url: "data:image/png;base64,test" }], new AbortController().signal)
     assert.equal((await edit()).toString(), "test")
     credits = true

@@ -53,6 +53,8 @@ Choose **⋯ → Switch to this account** on a ready, inactive browser sign-in. 
 
 When a verified account has an available credit, choose **Use a reset credit** and confirm the account. The plugin refreshes the reading after the attempt. If the outcome is unclear, check the refreshed limits before trying again. Automatic rotation never redeems credits.
 
+For accounts with credits, the open popover shows **Next credit expires** in local time when OpenAI reports an expiry. Expiry dates (including credits with no expiry) are saved by credit ID for that sign-in and workspace, across restarts. Only an open popover fetches missing details. A change in the available count, a redemption attempt, or the earliest expiry passing invalidates the saved list. A replacement that leaves the count unchanged is not detectable from a quota reading alone.
+
 ## Move a saved sign-in
 
 Choose **⋯ → Export account** on a ready account to save a single-sign-in JSON file locally on your Desktop machine. On the destination, choose **Import account** or use native `opencode auth import <file>` with the exported file. The Desktop importer accepts an OpenCode JSON export containing exactly one ChatGPT account. It activates an imported browser sign-in for chat; an older supported sign-in is saved for reconnection rather than activated. Encrypted `.codex-account` files from older releases are no longer supported; export again from the source.

@@ -15,9 +15,10 @@
 }
 
 .codex-usage {
-  inset: var(--codex-usage-top) var(--codex-usage-right) auto auto;
+  --codex-usage-width: min(400px, calc(100vw - 16px));
+  inset: var(--codex-usage-top) min(var(--codex-usage-right), calc(100vw - var(--codex-usage-width) - 8px)) auto auto;
   box-sizing: border-box;
-  width: min(360px, calc(100vw - 16px));
+  width: var(--codex-usage-width);
   max-height: min(70vh, calc(100vh - var(--codex-usage-top) - 8px));
   margin: 0;
   padding: 12px 16px;
@@ -48,10 +49,10 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  margin-top: 8px;
+  margin-inline-start: auto;
 }
 
-.codex-usage-toolbar + [role="status"],
+.codex-usage > header + [role="status"],
 .codex-usage-account {
   margin-top: 12px;
 }

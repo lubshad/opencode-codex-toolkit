@@ -17,7 +17,7 @@ export function watchProfileRemoval(ctx: Plugin.Context) {
         throw error
       })
       const keys: string[] = []
-      for (const prefix of ["profile/", "quota/"]) {
+      for (const prefix of ["profile/", "quota/", "credit-expiry/"]) {
         let after: string | undefined
         do {
           const page = await ctx.storage.scan({ prefix, after, limit: 100 })

@@ -14,6 +14,7 @@ export type QuotaAccount = {
   state: string; description: string; summary?: string; identity: string
   replacementID?: string
   resetCredits: number | null
+  creditExpiry?: number | null
 }
 
 export type QuotaStatus = { codexAvailable: boolean; accounts: QuotaAccount[] }
@@ -31,6 +32,7 @@ const quotaAccounts = {
       active: { type: "boolean" },
       replacementID: { type: "string" },
       resetCredits: { anyOf: [{ type: "integer", minimum: 0 }, { type: "null" }] },
+      creditExpiry: { anyOf: [{ type: "integer" }, { type: "null" }] },
       windows: {
         type: "array",
         items: {
@@ -57,7 +59,7 @@ export const quotaRpc = Rpc.define({
     status: {
       input: {
         type: "object", additionalProperties: false,
-        properties: { activeOnly: { type: "boolean" } },
+        properties: { activeOnly: { type: "boolean" }, includeCreditExpiry: { type: "boolean" } },
       },
       output: {
         type: "object", required: ["codexAvailable", "accounts"], additionalProperties: false,
