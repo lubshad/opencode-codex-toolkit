@@ -84,7 +84,12 @@ export async function setupQuotaStatus(ctx: Plugin.Context) {
     accounts: () => accounts(),
     status: async input => {
       const { activeOnly, includeCreditExpiry } = input as { activeOnly?: boolean; includeCreditExpiry?: boolean }
-      return { codexAvailable: true, accounts: await accounts(activeOnly, includeCreditExpiry) }
+      const rows = await accounts(activeOnly, includeCreditExpiry)
+      const active = rows.find(row => row.active && row.state === "ready")
+      const expires = active && readings.get(active.id)?.expires
+      // Send a duration, not a timestamp: remote client clocks can differ.
+      const refreshAfterMs = expires != null && Number.isFinite(expires) ? Math.max(0, expires - Date.now()) : 60_000
+      return { codexAvailable: true, accounts: rows, refreshAfterMs }
     },
     switchAccount: async input => {
       const { id } = input as { id: string }

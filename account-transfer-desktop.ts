@@ -1,13 +1,13 @@
 import { BrowserWindow, dialog } from "electron"
 import { randomUUID } from "node:crypto"
-import { open, rename, rm, writeFile } from "node:fs/promises"
+import { rename, rm, writeFile } from "node:fs/promises"
 import { Schema } from "effect"
 import { Ipc } from "@opencode/plugin/gui"
 import type { MainContext } from "@opencode/plugin/gui/main"
 import { OpenCode } from "@opencode/client"
-import { parseTransfer, transferLimit } from "./account-transfer"
+import { checkTransferTransport, importBackup, readBackup } from "./account-transfer-client"
 import { exportErrors, type ExportError } from "./export-errors"
-import { quotaRpc, type QuotaAccount } from "./quota-rpc"
+import { quotaRpc } from "./quota-rpc"
 
 const result = Schema.Literals(["cancelled", "exported", "imported", "relink"])
 const base = { serverID: Schema.String }
@@ -21,28 +21,11 @@ export const accountTransferIpc = Ipc.define({
 
 const filters = [{ name: "OpenCode account JSON", extensions: ["json"] }]
 
-async function readBackup(path: string) {
-  const file = await open(path, "r")
-  try {
-    const stats = await file.stat()
-    if (!stats.isFile() || stats.size > transferLimit) throw new Error("Invalid account backup.")
-    const buffer = Buffer.alloc(transferLimit + 1)
-    const { bytesRead } = await file.read({ buffer, offset: 0, length: buffer.length, position: 0 })
-    if (bytesRead !== stats.size) throw new Error("Invalid account backup.")
-    return buffer.toString("utf8", 0, bytesRead)
-  } finally {
-    await file.close()
-  }
-}
-
 export function setupAccountTransferDesktop(ctx: MainContext) {
   function client(id: string) {
     const server = ctx.serverEndpoints.get(id)
     if (!server) throw new Error("OpenCode server unavailable.")
-    const url = new URL(server.url)
-    if (url.protocol !== "https:" && !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) {
-      throw new Error("Account transfer requires HTTPS or a local connection.")
-    }
+    checkTransferTransport(server.url)
     return OpenCode.make({
       baseUrl: server.url, headers: server.headers,
       fetch: (input, init) => fetch(input, { ...init, redirect: "error" }),
@@ -87,27 +70,7 @@ export function setupAccountTransferDesktop(ctx: MainContext) {
       if (file.canceled || !file.filePaths[0]) return "cancelled"
       const bundle = await readBackup(file.filePaths[0])
       const server = client(serverID)
-      let account: Awaited<ReturnType<typeof parseTransfer>>
-      try {
-        account = parseTransfer(bundle)
-      } catch {
-        throw new Error("Choose an OpenCode JSON export containing one ChatGPT account.")
-      }
-      const options = { signal: caller.signal }
-      const quota = server.rpc(quotaRpc)
-      const existing = await quota.accounts({}, options)
-        .catch(() => { throw new Error("Could not check accounts on the destination server.") }) as QuotaAccount[]
-      if (existing.some(row => row.id === account.id)) throw new Error("The source account is already on this server.")
-      const credential = await server.credential.create({
-        integrationID: "openai", label: account.label, value: account.value, activate: false,
-      }, options).catch(() => { throw new Error("OpenCode could not save the imported sign-in.") })
-      // Create may return an existing credential. Apply the exported name explicitly.
-      await server.credential.update({ credentialID: credential.id, label: account.label }, options)
-        .catch(() => { throw new Error("Sign-in imported, but its name could not be updated. Retry the import.") })
-      if (account.value.methodID !== "chatgpt-browser") return "relink"
-      await server.credential.activate({ credentialID: credential.id }, options)
-        .catch(() => { throw new Error("Sign-in imported, but could not be selected for chat. Select it from Codex Usage and try again.") })
-      return "imported"
+      return importBackup(server, bundle, caller.signal)
     },
   })
 }

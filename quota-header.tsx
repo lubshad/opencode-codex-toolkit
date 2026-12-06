@@ -4,6 +4,7 @@ import { createStore, reconcile } from "solid-js/store"
 import { accountTransferIpc, setupAccountTransferDesktop } from "./account-transfer-desktop"
 import { exportErrors } from "./export-errors"
 import { pollQuotaSignIn } from "./quota-refresh"
+import { watchQuotaRuns } from "./quota-run-refresh"
 import { quotaRpc, type QuotaAccount, type QuotaStatus, type ResetWindow } from "./quota-rpc"
 import styles from "./quota-header.css?inline"
 
@@ -106,7 +107,6 @@ export default Plugin.define({
           const { client, data } = server
           let loading: "all" | "active" | undefined
           let revision = 0
-          let usedOpenAI = false
           const scope = { refresh, owner: getOwner()! }
           current = scope
           setAccounts([])
@@ -114,17 +114,8 @@ export default Plugin.define({
           onCleanup(data.on("credential.switched", event => {
             if (event.data.integrationID === "openai") void refresh(true)
           }))
-          onCleanup(data.on("session.execution.started", event => {
-            if (event.data.sessionID === sessionID) usedOpenAI = false
-          }))
-          onCleanup(data.on("session.step.started", event => {
-            if (event.data.sessionID === sessionID && event.data.model.providerID === "openai") usedOpenAI = true
-          }))
-          onCleanup(data.on("session.execution.succeeded", event => {
-            if (event.data.sessionID !== sessionID || !usedOpenAI) return
-            usedOpenAI = false
-            void refresh(false, { activeOnly: true })
-          }))
+          const runs = watchQuotaRuns(data, () => refresh(false, { activeOnly: true, includeCreditExpiry: false }), id => id === sessionID)
+          onCleanup(runs.dispose)
           void refresh()
           onCleanup(() => {
             current = undefined
@@ -138,9 +129,13 @@ export default Plugin.define({
             try {
               const result = await client.rpc(quotaRpc).status({ activeOnly, includeCreditExpiry }) as QuotaStatus
               if (current !== scope || request !== revision) return
+              runs.observed(result.refreshAfterMs)
               if (activeOnly) {
                 const [updated] = result.accounts
-                if (updated) setAccounts(account => account.id === updated.id && account.active, updated)
+                if (updated) setAccounts(account => account.id === updated.id && account.active, previous => ({
+                  ...updated, creditExpiry: includeCreditExpiry || updated.resetCredits !== previous.resetCredits
+                    ? updated.creditExpiry : previous.creditExpiry,
+                }))
                 return
               }
               setAccounts(reconcile(result.accounts))

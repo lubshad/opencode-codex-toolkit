@@ -13,8 +13,8 @@ npm pack --dry-run
 ```
 
 - `--conditions=browser` selects Solid's reactive browser build, which the sign-in polling test needs.
-- `npm pack --dry-run` runs `prepack` to build both bundles. Confirm the file list contains `README.md`, `package.json`, `dist/index.js`, and `dist/gui-experimental.cjs`.
-- For iterative builds without packing, use `npm run build`, `npm run build:server`, or `npm run build:gui`.
+- `npm pack --dry-run` runs `prepack` to build all three bundles. Confirm the file list contains `README.md`, `package.json`, `dist/index.js`, `dist/tui.js`, and `dist/gui-experimental.cjs`.
+- For iterative builds without packing, use `npm run build` or `build:server`, `build:gui`, and `build:tui` individually.
 
 ## Try a local build in OpenCode
 
@@ -27,12 +27,13 @@ After `npm run build`, replace the npm entry in your global OpenCode config's `p
 }
 ```
 
-The directory's `package.json` resolves both parts. Open a Desktop session and verify **Codex Usage** appears. When testing account changes, use sign-ins you control on a test server: switching changes the active account on the whole server, importing can change that selection, and reset redemption consumes a real credit. Use the unit tests for cap handling and reset-related checks rather than exhausting real quota or redeeming a real credit.
+The directory's `package.json` resolves all three parts. Open a Desktop session or run `/codex` in the TUI and verify **Codex Usage** appears. When testing account changes, use sign-ins you control on a test server: switching changes the active account on the whole server, importing can change that selection, and reset redemption consumes a real credit. Use the unit tests for cap handling and reset-related checks rather than exhausting real quota or redeeming a real credit.
 
 ## Source map
 
 | Change or investigate | Start here |
 | --- | --- |
+| Terminal footer, picker and account actions | [`tui.tsx`](../../tui.tsx), [`tui-display.ts`](../../tui-display.ts), and [`tui-actions.ts`](../../tui-actions.ts). Run `/codex` in the full-screen TUI to try the local build. |
 | Server registration and shutdown | [`index.ts`](../../index.ts) wires quota, rotation, image jobs, and legacy state cleanup together. |
 | Desktop badge, sign-in, migration, account menu, and quota refresh | [`quota-header.tsx`](../../quota-header.tsx) renders the session header and handles OAuth and credential events; [`quota-refresh.ts`](../../quota-refresh.ts) polls only during pending sign-in. |
 | Quota semantics, reset credits, and browser credential checks | [`quota-status.ts`](../../quota-status.ts) resolves saved credentials and caches readings; [`legacy-codex.ts`](../../legacy-codex.ts) verifies workspace identity and calls Codex usage, credit, and image endpoints. |
@@ -41,7 +42,7 @@ The directory's `package.json` resolves both parts. Open a Desktop session and v
 | Subscription-cap retry | [`account-rotation.ts`](../../account-rotation.ts) detects early HTTP, stream, and WebSocket caps, ranks available credentials, persists cooldowns, and asks OpenCode to retry. |
 | Image tool, permissions, and background jobs | [`image-generation.ts`](../../image-generation.ts) handles the tool schema, file and URL inputs, permission checks, output files, and session notifications. [`legacy-codex.ts`](../../legacy-codex.ts) performs the included-usage check before calling the image endpoint. |
 | Old linked-profile and cooldown cleanup | [`profile-cleanup.ts`](../../profile-cleanup.ts) removes orphaned legacy profile directories and storage keys at startup and on OpenAI credential updates. This is migration cleanup, not a second login store. |
-| Package exports and GUI build | [`package.json`](../../package.json) defines the two entry points and the publish allowlist. [`vite.config.ts`](../../vite.config.ts) builds from `quota-header.tsx`. The tracked root `gui-experimental.cjs` is not the manifest's GUI export; verify `dist/gui-experimental.cjs`. |
+| Package exports and builds | [`package.json`](../../package.json) defines the three entry points and the publish allowlist. [`vite.config.ts`](../../vite.config.ts) builds Desktop; [`vite.tui.config.ts`](../../vite.tui.config.ts) compiles terminal JSX against the host's OpenTUI runtime. |
 
 ## Release
 
