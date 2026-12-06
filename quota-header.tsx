@@ -91,7 +91,8 @@ export default Plugin.define({
           return `${label} · ${name} ${window.remaining}%`
         }
 
-        let current: { refresh(force?: boolean): Promise<void>; owner: NonNullable<ReturnType<typeof getOwner>> } | undefined
+        type RefreshOptions = { activeOnly?: boolean; includeCreditExpiry?: boolean }
+        let current: { refresh(force?: boolean, options?: RefreshOptions): Promise<void>; owner: NonNullable<ReturnType<typeof getOwner>> } | undefined
         createEffect(() => {
           if (!input.active) return
           const { id: sessionID, server } = input.session
@@ -115,7 +116,7 @@ export default Plugin.define({
           onCleanup(data.on("session.execution.succeeded", event => {
             if (event.data.sessionID !== sessionID || !usedOpenAI) return
             usedOpenAI = false
-            void refresh(false, true)
+            void refresh(false, { activeOnly: true })
           }))
           void refresh()
           onCleanup(() => {
@@ -123,12 +124,12 @@ export default Plugin.define({
             if (popover?.matches(":popover-open")) popover.hidePopover()
           })
 
-          async function refresh(force = false, activeOnly = false) {
+          async function refresh(force = false, { activeOnly = false, includeCreditExpiry = !!popover?.matches(":popover-open") }: RefreshOptions = {}) {
             if (current !== scope || (!force && loading && (loading === "all" || activeOnly))) return
             const request = ++revision
             loading = activeOnly ? "active" : "all"
             try {
-              const result = await client.rpc(quotaRpc).status({ activeOnly, includeCreditExpiry: !!popover?.matches(":popover-open") }) as QuotaStatus
+              const result = await client.rpc(quotaRpc).status({ activeOnly, includeCreditExpiry }) as QuotaStatus
               if (current !== scope || request !== revision) return
               if (activeOnly) {
                 const [updated] = result.accounts
@@ -167,7 +168,8 @@ export default Plugin.define({
           const bounds = trigger.getBoundingClientRect()
           popover.style.setProperty("--codex-usage-top", `${bounds.bottom + 6}px`)
           popover.style.setProperty("--codex-usage-right", `${Math.max(8, innerWidth - bounds.right)}px`)
-          void current?.refresh(true)
+          // beforetoggle runs before the opening popover matches :popover-open.
+          void current?.refresh(true, { includeCreditExpiry: event.newState === "open" })
         }
 
         function closeAccountMenu(event: MouseEvent) {
