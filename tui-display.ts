@@ -16,16 +16,46 @@ export function summary(account: QuotaAccount) {
   return `${name} ${percent(short)} · Week ${percent(weekly)} · ${account.resetCredits ?? "n/a"} reset credit${account.resetCredits === 1 ? "" : "s"}`
 }
 
-export function meter(name: string, w?: ResetWindow, now = Date.now()) {
-  if (name === "5h" && w?.remaining == null) return "5h: n/a"
-  if (!w) return `${name}: unavailable`
-  const cells = Math.max(0, Math.min(16, Math.round((w.remaining ?? 0) * 16 / 100)))
-  const bar = w.remaining == null ? "remaining unavailable" : `${"█".repeat(cells)}${"░".repeat(16 - cells)} ${w.remaining}% left`
-  if (w.reset == null) return `${name}  ${bar}\nReset time unavailable`
-  const mins = Math.ceil((w.reset - now) / 60000)
-  const duration = mins >= 1440 ? `${Math.floor(mins / 1440)}d ${Math.floor(mins / 60) % 24}h`
+function quotaRow(name: string, w: ResetWindow | undefined, now: number) {
+  const remaining = w?.remaining
+  const width = 12
+  const cells = remaining == null || remaining <= 0 ? 0 : remaining >= 100 ? width
+    : Math.max(1, Math.min(width - 1, Math.round(remaining * width / 100)))
+  const mins = w?.reset == null ? undefined : Math.ceil((w.reset - now) / 60000)
+  const duration = mins == null ? undefined
+    : mins >= 1440 ? `${Math.floor(mins / 1440)}d ${Math.floor(mins / 60) % 24}h`
     : mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins}m`
-  return `${name}  ${bar}\n${mins > 0 ? `Resets in ${duration}` : "Reset time passed"} · ${new Date(w.reset).toLocaleString()}`
+  return { name, remaining: remaining == null ? "Unavailable" : `${remaining}% left`,
+    filled: "█".repeat(cells), track: remaining == null ? "" : "░".repeat(width - cells),
+    reset: mins == null ? (w ? "Reset time unavailable" : undefined)
+      : mins > 0 ? `Resets in ${duration}` : "Reset time passed" }
+}
+
+function timestamp(value: number, now: number, showToday: boolean) {
+  const date = new Date(value)
+  const today = new Date(now)
+  const time = date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+  if (!showToday && date.toDateString() === today.toDateString()) return time
+  const day = date.toLocaleDateString(undefined, {
+    month: "short", day: "numeric", ...(date.getFullYear() !== today.getFullYear() ? { year: "numeric" } : {}),
+  })
+  return `${day}, ${time}`
+}
+
+export function accountDetails(account: QuotaAccount, now = Date.now()) {
+  const ready = account.state === "ready"
+  // The quota summary is formatted by readUsage as "email · plan", with the plan optional.
+  const [subtitle, plan] = ready ? (account.summary ?? account.description).split(" · ", 2) : [account.description]
+  const title = [account.label, plan && (plan[0].toUpperCase() + plan.slice(1)), account.active && "Active"]
+    .filter(Boolean).join(" · ")
+  const { short, weekly, name } = windows(account)
+  return {
+    title, subtitle,
+    checked: account.observed ? `Last checked ${timestamp(account.observed, now, false)}` : undefined,
+    quota: ready ? [quotaRow(name, short, now), quotaRow("Weekly", weekly, now)] : [],
+    credits: ready ? `Reset credits: ${account.resetCredits ?? "unavailable"}` : undefined,
+    expiry: ready && account.creditExpiry ? `Next expires ${timestamp(account.creditExpiry, now, true)}` : undefined,
+  }
 }
 
 export function actions(a: QuotaAccount) {

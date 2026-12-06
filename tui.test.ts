@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import type { Plugin } from "@opencode/plugin/tui"
-import { actions, badge, meter, summary, windows } from "./tui-display"
+import { accountDetails, actions, badge, summary } from "./tui-display"
 import { accountActions } from "./tui-actions"
 import type { QuotaAccount } from "./quota-rpc"
 import { activeSnapshot } from "./quota-display"
@@ -53,16 +53,39 @@ test("unknown 5h quota is n/a in the menu and details and falls back to weekly i
     const row = { ...account, windows: readings }
     assert.equal(badge(row), "Codex · Work · Weekly 84%")
     assert.equal(summary(row), "5h n/a · Week 84% · 1 reset credit")
-    const { name, short } = windows(row)
-    assert.equal(meter(name, short), "5h: n/a")
+    assert.equal(accountDetails(row).quota[0].remaining, "Unavailable")
   }
   assert.equal(badge({ ...account, windows: [] }), "Codex · Work")
   assert.equal(badge(account), "Codex · Work · Weekly 0%")
   assert.equal(badge({ ...account, windows: [week, { ...weekly, minutes: 300 }] }), "Codex · Work · 5h 0%")
-  assert.match(meter("Weekly", weekly), /░{16} 0% left/)
-  assert.doesNotMatch(meter("Weekly", { ...weekly, remaining: null }), /[░█]|0%/)
   assert.ok(!actions(account).includes("Switch to this account"))
   assert.deepEqual(actions({ ...account, state: "reconnect", replacementID: "two" }), ["Reconnect", "Verify and replace old sign-in"])
+})
+
+test("compact account details distinguish exhausted and unavailable quota", () => {
+  const now = new Date(2026, 11, 6, 16, 57, 10).getTime()
+  const expiry = new Date(2026, 11, 13, 1, 46, 3).getTime()
+  const view = accountDetails({
+    ...account, summary: "owner@example.test · plus", observed: now, creditExpiry: expiry, resetCredits: 2,
+    windows: [{ ...weekly, minutes: 300, remaining: 97, reset: now + 197 * 60000 }, weekly],
+  }, now)
+  assert.equal(view.title, "Work · Plus · Active")
+  assert.equal(view.subtitle, "owner@example.test")
+  assert.equal(view.checked, `Last checked ${new Date(now).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`)
+  assert.equal(view.credits, "Reset credits: 2")
+  assert.match(view.expiry!, /^Next expires /)
+  assert.deepEqual(view.quota, [
+    { name: "5h", remaining: "97% left", filled: "█".repeat(11), track: "░", reset: "Resets in 3h 17m" },
+    { name: "Weekly", remaining: "0% left", filled: "", track: "░".repeat(12), reset: "Reset time unavailable" },
+  ])
+  const unavailable = accountDetails({ ...account, active: false, windows: [{ ...weekly, remaining: null }] }, now)
+  assert.equal(unavailable.title, "Work")
+  assert.equal(unavailable.quota[1].remaining, "Unavailable")
+  assert.equal(unavailable.quota[1].filled + unavailable.quota[1].track, "")
+  const reconnect = accountDetails({ ...account, state: "reconnect", description: "Reconnect to view usage." }, now)
+  assert.equal(reconnect.subtitle, "Reconnect to view usage.")
+  assert.deepEqual(reconnect.quota, [])
+  assert.equal(reconnect.credits, undefined)
 })
 
 test("cancel spends nothing and retry after unknown redemption reuses the original key", async () => {
