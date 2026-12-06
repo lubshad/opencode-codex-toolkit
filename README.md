@@ -43,7 +43,9 @@ To migrate, choose **Reconnect** on the old account and sign in to the intended 
 
 ## Read quota and switch accounts
 
-The badge shows the active sign-in and its shortest window with a known remaining percentage. The popover shows remaining usage, reset times, when the usage was observed, and available reset credits. Usage readings are cached for five minutes, so a UI refresh may show the same reading. The popover refreshes when opened or when OpenCode switches accounts; after a successful OpenAI run in the active session, the plugin refreshes the active account. An unavailable window is not the same as a window at 0%.
+The badge shows the active sign-in and its shortest window with a known remaining percentage. The popover shows remaining usage, reset times, when the usage was observed, and available reset credits. The popover refreshes when opened or when OpenCode switches accounts; after a successful OpenAI run in the active session, the plugin refreshes the active account.
+
+Each sign-in reuses its reading for **60 seconds** below 75% used (or when usage is unknown), **30 seconds** at 75% used, **15 seconds** at 90%, and **5 seconds** at 99% or above. The most-used primary or secondary window sets the interval. Expiry alone does not send a request: the next refresh event fetches the new reading. Concurrent refreshes share one request per sign-in. An unavailable window is not the same as a window at 0%.
 
 Choose **⋯ → Switch to this account** on a ready, inactive browser sign-in. This changes the active OpenAI credential across sessions on that server, not just in the current session.
 
@@ -69,7 +71,7 @@ With a Codex browser sign-in active, ask in a session:
 
 > Generate a watercolor image of a lighthouse at dusk and save it to `art/lighthouse.png`.
 
-For an edit, ask for the changes and provide a reference path or URL. `generate_image` is available to OpenCode agents, including in Code Mode. It uses the active Codex browser (legacy) sign-in regardless of the chat provider. If there’s no compatible sign-in, it uses OpenCode’s original image tool when available. A failed Codex job reports its error without retrying through another provider. Wait for the session message containing **Saved image:** and the final path, or an error. Do not poll or resubmit while the job is running.
+For an edit, ask for the changes and provide a reference path or URL. The toolkit exposes `generate_image` directly to the agent. It uses only the active Codex browser (legacy) sign-in, regardless of the chat provider. If no compatible sign-in is active, it returns an error without sending an image request. It never falls back to OpenCode’s billed image route. If OpenCode exposes `experimental_image_generate` in the plugin tool registry, the toolkit routes that name through the same handler. Wait for the session message containing **Saved image:** and the final path, or an error. Do not poll or resubmit while the job is running.
 
 | Input | Behavior |
 | --- | --- |
