@@ -1,6 +1,6 @@
 {
   "name": "opencode-codex-toolkit",
-  "version": "0.5.6",
+  "version": "0.6.0",
   "description": "OpenCode V2 plugin for ChatGPT Codex quota, account switching and transfer, subscription-cap retries, and image generation.",
   "homepage": "https://github.com/lubshad/opencode-codex-toolkit#readme",
   "keywords": [
@@ -25,7 +25,9 @@
   "files": [
     "dist/index.js",
     "dist/gui-experimental.cjs",
-    "dist/tui.js"
+    "dist/tui.js",
+    "rune/plugin.toml",
+    "rune/init.js"
   ],
   "scripts": {
     "build:server": "bun build index.ts --target=node --format=esm --external '@opencode/*' --outfile dist/index.js",
