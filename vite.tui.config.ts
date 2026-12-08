@@ -6,6 +6,7 @@ export default defineConfig({
   plugins: [solid({ solid: { generate: "universal", moduleName: "@opentui/solid" } })],
   build: {
     target: "esnext", minify: false, emptyOutDir: false,
+    commonjsOptions: { include: [/node_modules/, /rune\/quota-/] },
     lib: { entry: "tui.tsx", formats: ["es"], fileName: () => "tui.js" },
     rollupOptions: { external: id => isBuiltin(id) || /^(solid-js|@opencode\/|@opentui\/)/.test(id) },
   },

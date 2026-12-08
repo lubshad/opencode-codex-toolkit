@@ -1,14 +1,11 @@
 import type { Plugin } from "@opencode/plugin"
 import { transferEntry } from "./account-transfer"
 import { legacyLogin, redeemCredit, savedLogin } from "./legacy-codex"
-import { quotaReadings } from "./quota-readings"
-import { creditExpiryCache } from "./credit-expiry-cache"
+import { accountReadings } from "./account-readings"
 import { quotaRpc, type QuotaAccount } from "./quota-rpc"
 import { exportErrors } from "./export-errors"
 
-export async function setupQuotaStatus(ctx: Plugin.Context) {
-  const readings = quotaReadings()
-  const expiry = creditExpiryCache(ctx.storage)
+export async function setupQuotaStatus(ctx: Plugin.Context, readings = accountReadings(ctx.storage)) {
   async function accounts(activeOnly = false, includeCreditExpiry = false) {
     const [integration, active] = await Promise.all([ctx.integration.get({ integrationID: "openai" }), ctx.integration.connection.active("openai")])
     const activeID = active?.type === "credential" ? active.id : undefined
@@ -37,10 +34,9 @@ export async function setupQuotaStatus(ctx: Plugin.Context) {
         return { ...row, identity, description: "Reconnect with Codex browser (legacy)." }
       }
       try {
-        const usage = readings.read(account.id, login)
-        const { identity, description, summary, windows, resetCredits, observed } = await usage
-        const creditExpiry = await expiry.read(account.id, identity, resetCredits, includeCreditExpiry, login).catch(() => null)
-        return { ...row, identity, description, summary, windows, resetCredits, creditExpiry, observed, state: "ready" }
+        const { identity, description, summary, email, plan, windows, resetCredits, observed, creditExpiry } =
+          await readings.read(account.id, login, includeCreditExpiry)
+        return { ...row, identity, description, summary, email, plan, windows, resetCredits, creditExpiry, observed, state: "ready" }
       } catch {
         return { ...row, state: "unavailable", description: "Could not verify usage. Retry or reconnect." }
       }
@@ -54,7 +50,6 @@ export async function setupQuotaStatus(ctx: Plugin.Context) {
     }
     return rows
   }
-  const redeeming = new Set<string>()
   await ctx.rpc.register(quotaRpc, {
     accounts: () => accounts(),
     status: async input => {
@@ -73,17 +68,8 @@ export async function setupQuotaStatus(ctx: Plugin.Context) {
     },
     redeem: async input => {
       const { id, identity, idempotencyKey } = input as { id: string; identity: string; idempotencyKey: string }
-      if (redeeming.has(id)) throw new Error("A reset is already in progress.")
-      redeeming.add(id)
-      try {
-        const outcome = await redeemCredit(await savedLogin(ctx, id), identity, idempotencyKey)
-        if (outcome === "reset" || outcome === "alreadyRedeemed") await ctx.storage.remove(`quota/${id}`)
-        return { outcome }
-      } finally {
-        readings.invalidate(id)
-        await expiry.clear(id).catch(() => {})
-        redeeming.delete(id)
-      }
+      const outcome = await readings.redeem(id, async () => redeemCredit(await savedLogin(ctx, id), identity, idempotencyKey))
+      return { outcome }
     },
     exportAccount: async (input, context) => {
       const { id } = input as { id: string }
@@ -101,5 +87,4 @@ export async function setupQuotaStatus(ctx: Plugin.Context) {
       }
     },
   })
-  return readings.rotationWindows
 }

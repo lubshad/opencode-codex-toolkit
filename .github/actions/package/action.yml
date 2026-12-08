@@ -28,5 +28,6 @@ runs:
         for entry in $(node -p "Object.values(require('./package.json').exports).join(' ')"); do
           grep -Fx "package/${entry#./}" "$RUNNER_TEMP/package-files"
         done
-        grep -Fx "package/rune/plugin.toml" "$RUNNER_TEMP/package-files"
-        grep -Fx "package/rune/init.js" "$RUNNER_TEMP/package-files"
+        for entry in rune/plugin.toml rune/init.js rune/quota-display.js rune/quota-refresh.js rune/accounts.js rune/workflows.js; do
+          grep -Fx "package/$entry" "$RUNNER_TEMP/package-files"
+        done

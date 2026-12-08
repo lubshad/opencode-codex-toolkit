@@ -1,18 +1,10 @@
 import type { OpenCodeClient } from "@opencode/client"
 import { quotaRpc, type QuotaAccount } from "./quota-rpc"
+import { replaceAccount } from "./account-workflows"
 
 export async function replaceSignIn(client: OpenCodeClient, oldID: string,
   confirmed: Pick<QuotaAccount, "id" | "identity">, signal?: AbortSignal) {
-  const options = { signal }
-  const latest = await client.rpc(quotaRpc).accounts({}, options) as QuotaAccount[]
-  const old = latest.find(row => row.id === oldID)
-  if (!old || old.id === confirmed.id || old.identity !== confirmed.identity || old.replacementID !== confirmed.id ||
-    !latest.some(row => row.id === confirmed.id && row.identity === confirmed.identity)) {
-    throw new Error("Replacement changed.")
-  }
-  await client.credential.update({ credentialID: confirmed.id, label: old.label }, options)
-  if (old.active) await client.credential.activate({ credentialID: confirmed.id }, options)
-  await client.credential.remove({ credentialID: old.id }, options)
+  return replaceAccount(client.credential, () => client.rpc(quotaRpc).accounts({}, { signal }) as Promise<QuotaAccount[]>, oldID, confirmed, signal)
 }
 
 // A lost response is ambiguous. Keep the key for this client and workspace

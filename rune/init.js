@@ -1,11 +1,12 @@
 const plugin = require("@opencode/plugin")
 const ui = require("@opencode/ui")
+const { quotaBadge, quotaWindows, remaining, resetTime } = require("./quota-display")
+const { quotaRefresh, quotaPolling } = require("./quota-refresh")
 
 const rpcID = "opencode-codex-toolkit.quota"
 const title = "Codex Usage"
-const weekly = 10080
-const duration = minutes => minutes === weekly ? "Weekly" : minutes % 60 ? `${minutes}m` : `${minutes / 60}h`
-const known = window => Number.isFinite(window.remaining)
+const badgeKey = "codex-toolkit-usage-badge"
+const muted = { size: 11, color: "text-weak", wrap: true }
 const outcomes = {
   reset: "Codex limits reset.",
   nothingToReset: "Nothing to reset.",
@@ -13,8 +14,30 @@ const outcomes = {
   alreadyRedeemed: "Reset credit already redeemed.",
 }
 
+function resetLabel(reset, now) {
+  const time = resetTime(reset, now)
+  if (time.state === "unknown") return "Reset time unavailable"
+  if (time.state === "passed") return "Reset time passed · awaiting update"
+  return `Resets in ${time.duration}`
+}
+
+function usageWindow(name, window, i18n, now) {
+  const percent = remaining(window)
+  return ui.col({ w: "full", gap: 3 }, [
+    ui.row({ w: "full", justify: "between", gap: 8 }, [
+      ui.text(name, { size: 13, weight: "semibold" }),
+      ui.text(percent === null ? "Remaining unavailable" : `${percent}% remaining`, { size: 13 }),
+    ]),
+    ...(percent !== null ? [ui.row({ w: "full", h: 8, fill: "surface-3" }, [
+      ui.box({ w: `${Math.max(0, Math.min(100, percent))}%`, h: 8, fill: "status-success" }, []),
+    ])] : []),
+    ui.text(resetLabel(window.reset, now), { size: 13 }),
+    ...(window.reset == null ? [] : [ui.text(`Reset at ${i18n.Date(window.reset, "dateTime")}`, muted)]),
+  ])
+}
+
 module.exports = plugin.defineWindow(ctx => {
-  const { Sessions, Server, Dialog, System, I18n, Toast } = ctx.services
+  const { Sessions, Server, Popover, Menu, Dialog, Layout, System, I18n, Toast } = ctx.services
   const changed = ctx.CreateSignal()
   const retryKeys = new Map()
   let scope
@@ -32,81 +55,92 @@ module.exports = plugin.defineWindow(ctx => {
     return !disposed && scope === target
   }
 
-  async function refresh(target, full = Dialog.IsOpen("usage"), force = false) {
+  async function refresh(target, full = Popover.IsOpen("usage"), force = false) {
     if (!target || !current(target) || !Server.IsLive()) return
-    if (target.refreshing && !full && !force) return
-    const revision = ++target.revision
-    target.refreshing = true
-    try {
-      const result = await rpc(target, "status", { activeOnly: !full, includeCreditExpiry: full })
-      if (!current(target) || revision !== target.revision) return
-      if (!Array.isArray(result.accounts)) throw new Error("Invalid Codex status")
-      target.active = result.accounts.find(account => account.active)
-      if (full) target.accounts = result.accounts
-      target.error = false
-      target.pollMs = Number.isFinite(result.refreshAfterMs) ? Math.max(1000, result.refreshAfterMs) : 60_000
-    } catch {
-      if (!current(target) || revision !== target.revision) return
-      target.error = true
-      target.pollMs = 60_000
-    } finally {
-      if (revision === target.revision) target.refreshing = false
-    }
-    changed.Fire()
+    await target.quotas.refresh({ activeOnly: !full, includeCreditExpiry: full, force })
   }
 
-  function cancelPoll(target) {
-    if (target?.timer != null) {
-      task.cancel(target.timer)
-      target.timer = undefined
-    }
-  }
-
-  function poll(target) {
-    if (!target || !current(target) || !Server.IsLive() || !target.running || target.timer != null) return
-    target.timer = task.delay(target.pollMs / 1000, async () => {
-      target.timer = undefined
-      await refresh(target)
-      poll(target)
-    })
-  }
+  const { connect, replace, transfer, close } = require("./accounts")(ctx, { current, rpc, refresh, changed })
 
   function route() {
     const session = Sessions.Routed()
     if (session && scope?.id === session.id && scope.serverId === session.serverId &&
       scope.directory === session.directory) return
-    cancelPoll(scope)
-    if (Dialog.IsOpen("usage")) Dialog.Close()
+    close()
+    scope?.runs.dispose()
+    scope?.quotas.dispose()
+    if (Popover.IsOpen("usage")) Popover.Close()
     scope = session && {
       id: session.id, serverId: session.serverId, directory: session.directory,
-      revision: 0, pollMs: 1000, running: session.busy && session.providerId === "openai",
+      active: undefined, accounts: undefined, error: false,
     }
     changed.Fire()
     const target = scope
-    if (target) task.spawn(async () => {
-      await refresh(target)
-      poll(target)
+    if (!target) return
+    target.runs = quotaPolling(() => refresh(target), {
+      now: () => System.Now(), schedule: (fn, ms) => task.delay(ms / 1000, fn), cancel: timer => task.cancel(timer),
+    })
+    target.quotas = quotaRefresh(({ activeOnly, includeCreditExpiry }) =>
+      rpc(target, "status", { activeOnly, includeCreditExpiry }), snapshot => {
+      target.active = snapshot.active
+      target.accounts = snapshot.accounts
+      target.error = snapshot.error
+      target.runs.observed(Math.max(1000, snapshot.refreshAfterMs ?? 60_000))
+      changed.Fire()
+    })
+    if (Server.IsLive() && session.busy && session.providerId === "openai") {
+      target.runs.observed(1000)
+      target.runs.start(target.id)
+    }
+    task.spawn(() => refresh(target))
+  }
+
+  function showPopover() {
+    // Rune replaces the session header with the location bar in its narrow shell.
+    const narrow = Layout.Narrow()
+    Popover.Open({
+      id: "usage", anchorKey: narrow ? "narrow-location" : badgeKey, triggerKey: narrow ? undefined : badgeKey,
+      side: "bottom", align: "end", gap: 6,
     })
   }
 
-  function open() {
-    if (!scope) return
-    Dialog.Open("usage")
-    return refresh(scope, true)
+  function open(target = scope) {
+    if (!target || !current(target)) return
+    showPopover()
+    return refresh(target, true)
+  }
+
+  function toggle(target) {
+    if (!current(target)) return
+    if (Popover.IsOpen("usage")) return Popover.Close()
+    return open(target)
+  }
+
+  async function accountMenu(target, account, anchorKey, enabled) {
+    if (!current(target) || !Popover.IsOpen("usage")) return
+    const items = []
+    if (!account.active) items.push({ id: "switch", title: "Switch to this account", enabled })
+    items.push({ id: "export", title: "Export account", enabled })
+    const choice = await Menu.OpenAsync({ anchorKey, align: "end", label: `Actions for ${account.label}`, items })
+    if (!current(target) || !Popover.IsOpen("usage")) return
+    if (choice === "switch") return act(target, account, false)
+    if (choice === "export") return transfer(target, account)
   }
 
   async function act(target, account, redeem) {
-    if (!current(target) || target.pending || !Server.CanWrite() ||
+    if (!current(target) || target.pending || target.error || !Server.CanWrite() ||
       !target.accounts?.some(row => row.id === account.id && row.identity === account.identity && row.state === "ready")) return
     target.pending = true
     changed.Fire()
     try {
       if (redeem) {
+        Popover.Close()
         const confirmed = await Dialog.ConfirmAsync({
           title: "Use a reset credit?",
           body: `Use 1 reset credit to reset Codex limits for ${account.label} now?`,
           confirmLabel: "Use 1 credit", destructive: true,
         })
+        if (current(target) && !Dialog.AnyOpen()) showPopover()
         if (!confirmed || !current(target) || !Server.CanWrite()) return
         const key = JSON.stringify([target.serverId, account.id, account.identity])
         const idempotencyKey = retryKeys.get(key) ?? System.RandomId()
@@ -117,7 +151,10 @@ module.exports = plugin.defineWindow(ctx => {
         if (current(target)) Toast.Info(outcomes[outcome])
       } else {
         await rpc(target, "switchAccount", { id: account.id })
-        if (current(target)) Toast.Success(`Switched to ${account.label}`)
+        if (current(target)) {
+          if (Popover.IsOpen("usage")) Popover.Close()
+          Toast.Success(`Switched to ${account.label}`)
+        }
       }
     } catch {
       if (current(target)) Toast.Error(redeem
@@ -126,65 +163,106 @@ module.exports = plugin.defineWindow(ctx => {
     } finally {
       target.pending = false
       if (current(target)) changed.Fire()
-      await refresh(target, Dialog.IsOpen("usage"), true)
+      await refresh(target, Popover.IsOpen("usage"), true)
     }
   }
 
   ctx.AddSlot({
-    id: "badge", at: "session.header", order: 10,
+    id: "badge", at: "session.header", order: 9,
     render(view, props) {
       if (!props.active || !scope || scope.id !== props.sessionId) return null
-      return view.Memo("codex-usage-badge", `${changed.Version()}:${Boolean(props.compact)}`, () => {
-        const active = scope.active
-        const window = active?.windows.filter(known).sort((a, b) => a.minutes - b.minutes)[0]
-        const text = props.compact || !active ? title
-          : `Codex · ${active.label}${window ? ` · ${duration(window.minutes)} ${window.remaining}%` : ""}`
-        return ui.button({ text, label: `Show Codex usage: ${text}`, variant: "ghost", size: "small", onPress: open })
+      const target = scope
+      const expanded = Popover.IsOpen("usage")
+      return view.Memo(badgeKey, `${changed.Version()}:${Boolean(props.compact)}:${expanded}`, () => {
+        const text = props.compact ? title : quotaBadge(target.active)
+        // Rune assigns the slot root its own key; keep the anchor on a child.
+        return ui.row({ shrink: true }, [ui.row({
+          key: badgeKey, label: `Show Codex usage: ${text}`, role: "button", focusable: true,
+          h: 26, px: 6, gap: 4, align: "center", maxW: 300, shrink: true, radius: 4,
+          fill: expanded ? "surface-hover" : undefined, hover: "surface-hover", onPress: () => toggle(target),
+        }, [ui.text(text, { size: 13, truncate: true, shrink: true }), ui.text("▾", { size: 10 })])])
       })
     },
   })
-  ctx.AddCommand({ id: "usage", title, slash: { name: "codex" }, enabled: () => !!Sessions.Routed(), run: open })
-  ctx.AddDialog({
-    id: "usage", title,
+  ctx.AddCommand({ id: "usage", title, slash: { name: "codex" }, enabled: () => !!Sessions.Routed(), run: () => open() })
+  ctx.AddPopover({
+    id: "usage", title, width: 400,
     render(view) {
       const target = scope
       if (!target) return null
       const live = Server.IsLive()
       const writable = Server.CanWrite()
       return view.Memo("codex-usage-body", `${changed.Version()}:${live}:${writable}:${I18n.Locale().id}`, () => {
-        const children = []
+        const children = [
+          ui.row({ w: "full", justify: "between", align: "center", wrap: true, gap: 6 }, [
+            ui.text(title, { size: 14, weight: "semibold" }),
+            ui.row({ gap: 6, align: "center" }, [
+              ui.button({ key: "codex-add-account", text: "Add account", size: "small", variant: "contrast", disabled: !writable || !!target.pending, onPress: () => connect(target) }),
+              ui.button({ text: "Import account", size: "small", variant: "ghost",
+                disabled: !writable || !!target.pending,
+                onPress: () => transfer(target) }),
+            ]),
+          ]),
+        ]
         if (!live || target.error) {
           children.push(ui.text(live ? "Codex limits unavailable. Check that the toolkit server plugin is installed."
             : "Connect to an OpenCode server to see Codex limits.", { color: "text-weak", wrap: true }))
         } else if (!target.accounts?.length) {
           children.push(ui.text(target.accounts ? "No saved ChatGPT accounts" : "Loading Codex limits…", { color: "text-weak" }))
         }
-        for (const account of target.accounts ?? []) {
-          const windows = [
-            account.windows.filter(window => window.minutes < weekly).sort((a, b) => a.minutes - b.minutes)[0],
-            account.windows.find(window => window.minutes === weekly),
+        const actionsDisabled = !writable || !!target.pending || target.error
+        const now = System.Now()
+        for (const account of live ? target.accounts ?? [] : []) {
+          const ready = account.state === "ready"
+          const menuKey = `codex-toolkit-account-menu-${account.id}`
+          const observed = account.observed ?? account.windows[0]?.observed
+          const summary = account.summary ?? account.description
+          const { short, weekly, name } = quotaWindows(account)
+          const details = [
+            ui.divider(),
+            ui.row({ w: "full", justify: "between", align: "center", wrap: true, gap: 6 }, [
+              ui.row({ gap: 8, align: "center", shrink: true }, [
+                ui.text(account.label, { size: 13, weight: "semibold", wrap: true, shrink: true }),
+                ...(account.active ? [ui.box({ px: 6, py: 1, border: "border-weak", radius: 8 }, [ui.text("Active", muted)])] : []),
+              ]),
+              ...(ready ? [ui.row({ align: "center", justify: "end", grow: 1, gap: 4 }, [
+                ...(observed == null ? [] : [ui.text(`Last checked ${I18n.Date(observed, "time")}`, {
+                  ...muted, help: I18n.Date(observed, "dateTime"),
+                })]),
+                ui.button({ key: menuKey, text: "⋯", label: `Actions for ${account.label}`, size: "small",
+                  variant: "ghost", menuTrigger: true, onPress: () => accountMenu(target, account, menuKey, !actionsDisabled) }),
+              ])] : []),
+            ]),
+            ...(summary ? [ui.text(summary, muted)] : []),
           ]
-          const details = windows.map((window, index) => ui.text(window
-            ? `${duration(window.minutes)}: ${known(window) ? `${window.remaining}% remaining` : "unavailable"}`
-              + (window.reset == null ? "" : ` · Resets ${I18n.Date(window.reset, "dateTime")}`)
-            : `${index ? "Weekly" : "Short window"}: unavailable`, { wrap: true }))
-          const actionsDisabled = !writable || target.pending || target.error
-          if (account.state === "ready" && !account.active) details.push(ui.button({
-            text: "Switch to this account", size: "small", disabled: actionsDisabled, onPress: () => act(target, account, false),
-          }))
-          if (account.state === "ready" && account.resetCredits > 0) details.push(ui.button({
-            text: "Use a reset credit", size: "small", disabled: actionsDisabled, onPress: () => act(target, account, true),
-          }))
-          children.push(ui.col({ gap: 6, pad: 12, fill: "surface-1", radius: 6 }, [
-            ui.text(`${account.label}${account.active ? " · Active" : ""}`, { weight: "semibold", wrap: true }),
-            ...(account.description ? [ui.text(account.description, { color: "text-weak", wrap: true })] : []),
-            ui.text(`Reset credits: ${account.resetCredits ?? "unavailable"}`
-              + (account.creditExpiry == null ? "" : ` · Expires ${I18n.Date(account.creditExpiry, "dateTime")}`), { wrap: true }),
-            ...details,
-          ]))
+          if (ready) {
+            if (short) details.push(usageWindow(`${name} window`, short, I18n, now))
+            details.push(weekly ? usageWindow("Weekly", weekly, I18n, now) : ui.text("Weekly limit unavailable", muted))
+            details.push(ui.row({ w: "full", justify: "between", align: "center", wrap: true, gap: 6, mt: 4 }, [
+              ui.text(`Reset credits: ${account.resetCredits ?? "N/A"}`, { size: 13 }),
+              ...(account.resetCredits > 0 ? [ui.button({
+                text: "Use a reset credit", size: "small", disabled: actionsDisabled, onPress: () => act(target, account, true),
+              })] : []),
+            ]))
+            if (account.creditExpiry != null) details.push(ui.text(`Next credit expires: ${I18n.Date(account.creditExpiry, "dateTime")}`, muted))
+          } else {
+            details.push(ui.row({}, [
+              ui.button({ text: "Reconnect", size: "small", disabled: actionsDisabled, onPress: () => connect(target, account) }),
+              ...(account.replacementID ? [ui.button({ text: "Verify and replace old sign-in", size: "small", disabled: actionsDisabled,
+                onPress: () => replace(target, account) })] : []),
+            ]))
+          }
+          children.push(ui.col({ key: `codex-account-${account.id}`, w: "full", gap: 8 }, details))
         }
-        if (live) children.push(ui.button({ text: "Refresh", size: "small", disabled: target.pending, onPress: () => refresh(target, true) }))
-        return ui.col({ w: "full", pad: 16, gap: 8 }, children)
+        if (live && target.error) children.push(ui.row({}, [
+          ui.button({ text: "Retry", size: "small", disabled: !!target.pending, onPress: () => refresh(target, true) }),
+        ]))
+        return ui.col({ w: 400, maxH: 560, shrink: true, scrollY: true,
+          fill: "surface-1", border: "border-base", radius: 8, shadow: "floating", role: "region", label: title,
+        }, [
+          // Keep the padding inside the scrollable content so it remains visible at the end.
+          ui.col({ w: "full", px: 16, pt: 12, pb: 16, gap: 12 }, children),
+        ])
       })
     },
   })
@@ -196,29 +274,24 @@ module.exports = plugin.defineWindow(ctx => {
     })
   }
   onSessionEvent("session.step.started", (target, data) => {
-    if (data.model?.providerID !== "openai") return
-    target.running = true
-    poll(target)
+    if (data.model?.providerID === "openai" && Server.IsLive()) target.runs.start(target.id)
   })
   for (const name of ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "session.idle"]) {
-    onSessionEvent(name, target => {
-      if (!target.running) return
-      target.running = false
-      cancelPoll(target)
-      return refresh(target, Dialog.IsOpen("usage"), true)
-    })
+    onSessionEvent(name, target => target.runs.finish(target.id))
   }
   Server.OnEvent("credential.switched").Connect(event => {
     const data = event.data?.integrationID ? event.data : event.data?.data
     if (scope && event.serverId === scope.serverId && data?.integrationID === "openai") {
-      return refresh(scope, Dialog.IsOpen("usage"), true)
+      return refresh(scope, Popover.IsOpen("usage"), true)
     }
   })
   Server.Connected.Connect(connected => { if (connected) return refresh(scope) })
   Sessions.RoutedChanged.Connect(route)
   ctx.Disposing.Connect(() => {
     disposed = true
-    cancelPoll(scope)
+    close()
+    scope?.runs.dispose()
+    scope?.quotas.dispose()
   })
   route()
 })
