@@ -1,9 +1,10 @@
+import { importAccount } from "./account-workflows"
 import { randomUUID } from "node:crypto"
 import { open, rename, rm } from "node:fs/promises"
 import type { OpenCodeClient } from "@opencode/client"
-import { parseTransfer, transferLimit } from "./account-transfer"
+import { transferLimit } from "./account-transfer"
 import { quotaRpc, type QuotaAccount } from "./quota-rpc"
-import { exportErrors, inactiveImportRequired, type ExportError } from "./export-errors"
+import { exportErrors, type ExportError } from "./export-errors"
 
 export async function exportBackup(server: OpenCodeClient, id: string, path: string,
   policy: "new" | "replace", signal: AbortSignal) {
@@ -56,24 +57,6 @@ export async function readBackup(path: string) {
   }
 }
 
-export async function importBackup(server: OpenCodeClient, bundle: string, signal: AbortSignal) {
-  let account: ReturnType<typeof parseTransfer>
-  try { account = parseTransfer(bundle) } catch {
-    throw new Error("Choose an OpenCode JSON export containing one ChatGPT account.")
-  }
-  const options = { signal }
-  const existing = await server.rpc(quotaRpc).accounts({}, options)
-    .catch(() => { throw new Error("Could not check accounts on the destination server.") }) as QuotaAccount[]
-  if (existing.some(row => row.id === account.id)) throw new Error("The source account is already on this server.")
-  const older = account.value.methodID !== "chatgpt-browser"
-  if (older && !existing.some(row => row.active)) throw new Error(inactiveImportRequired)
-  const credential = await server.credential.create({
-    integrationID: "openai", label: account.label, value: account.value, activate: false,
-  }, options).catch(() => { throw new Error("OpenCode could not save the imported sign-in.") })
-  await server.credential.update({ credentialID: credential.id, label: account.label }, options)
-    .catch(() => { throw new Error("Sign-in imported, but its name could not be updated. Retry the import.") })
-  if (older) return credential.active ? "relinkActive" : "relink"
-  await server.credential.activate({ credentialID: credential.id }, options)
-    .catch(() => { throw new Error("Sign-in imported, but could not be selected for chat. Select it from Codex Usage and try again.") })
-  return "imported"
+export function importBackup(server: OpenCodeClient, bundle: string, signal: AbortSignal) {
+  return importAccount(server.credential, () => server.rpc(quotaRpc).accounts({}, { signal }) as Promise<QuotaAccount[]>, bundle, signal)
 }

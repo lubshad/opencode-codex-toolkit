@@ -37,7 +37,7 @@ function usageWindow(name, window, i18n, now) {
 }
 
 module.exports = plugin.defineWindow(ctx => {
-  const { Sessions, Server, Popover, Menu, Dialog, Commands, Layout, System, I18n, Toast } = ctx.services
+  const { Sessions, Server, Popover, Menu, Dialog, Layout, System, I18n, Toast } = ctx.services
   const changed = ctx.CreateSignal()
   const retryKeys = new Map()
   let scope
@@ -60,10 +60,13 @@ module.exports = plugin.defineWindow(ctx => {
     await target.quotas.refresh({ activeOnly: !full, includeCreditExpiry: full, force })
   }
 
+  const { connect, replace, transfer, close } = require("./accounts")(ctx, { current, rpc, refresh, changed })
+
   function route() {
     const session = Sessions.Routed()
     if (session && scope?.id === session.id && scope.serverId === session.serverId &&
       scope.directory === session.directory) return
+    close()
     scope?.runs.dispose()
     scope?.quotas.dispose()
     if (Popover.IsOpen("usage")) Popover.Close()
@@ -113,30 +116,15 @@ module.exports = plugin.defineWindow(ctx => {
     return open(target)
   }
 
-  function connect(target) {
-    if (!current(target) || !Server.CanWrite()) return
-    Popover.Close()
-    if (!Commands.Run("provider.connect")) Toast.Info("Open Settings → Providers to connect an OpenAI account.")
-  }
-
-  function transferHelp(target, exporting) {
-    if (!current(target)) return
-    Popover.Close()
-    return Dialog.AlertAsync({
-      title: exporting ? "Export account" : "Import account",
-      body: "Use Codex Usage in OpenCode Desktop (Electron) or the terminal to transfer a saved sign-in.",
-    })
-  }
-
   async function accountMenu(target, account, anchorKey, enabled) {
     if (!current(target) || !Popover.IsOpen("usage")) return
     const items = []
     if (!account.active) items.push({ id: "switch", title: "Switch to this account", enabled })
-    items.push({ id: "export", title: "Export account" })
+    items.push({ id: "export", title: "Export account", enabled })
     const choice = await Menu.OpenAsync({ anchorKey, align: "end", label: `Actions for ${account.label}`, items })
     if (!current(target) || !Popover.IsOpen("usage")) return
     if (choice === "switch") return act(target, account, false)
-    if (choice === "export") return transferHelp(target, true)
+    if (choice === "export") return transfer(target, account)
   }
 
   async function act(target, account, redeem) {
@@ -209,10 +197,10 @@ module.exports = plugin.defineWindow(ctx => {
           ui.row({ w: "full", justify: "between", align: "center", wrap: true, gap: 6 }, [
             ui.text(title, { size: 14, weight: "semibold" }),
             ui.row({ gap: 6, align: "center" }, [
-              ui.button({ text: "Add account", size: "small", variant: "contrast", disabled: !writable, onPress: () => connect(target) }),
+              ui.button({ key: "codex-add-account", text: "Add account", size: "small", variant: "contrast", disabled: !writable || !!target.pending, onPress: () => connect(target) }),
               ui.button({ text: "Import account", size: "small", variant: "ghost",
-                help: "Account transfer is available in Electron and the terminal.",
-                onPress: () => transferHelp(target, false) }),
+                disabled: !writable || !!target.pending,
+                onPress: () => transfer(target) }),
             ]),
           ]),
         ]
@@ -259,7 +247,9 @@ module.exports = plugin.defineWindow(ctx => {
             if (account.creditExpiry != null) details.push(ui.text(`Next credit expires: ${I18n.Date(account.creditExpiry, "dateTime")}`, muted))
           } else {
             details.push(ui.row({}, [
-              ui.button({ text: "Reconnect", size: "small", disabled: actionsDisabled, onPress: () => connect(target) }),
+              ui.button({ text: "Reconnect", size: "small", disabled: actionsDisabled, onPress: () => connect(target, account) }),
+              ...(account.replacementID ? [ui.button({ text: "Verify and replace old sign-in", size: "small", disabled: actionsDisabled,
+                onPress: () => replace(target, account) })] : []),
             ]))
           }
           children.push(ui.col({ key: `codex-account-${account.id}`, w: "full", gap: 8 }, details))
@@ -267,9 +257,12 @@ module.exports = plugin.defineWindow(ctx => {
         if (live && target.error) children.push(ui.row({}, [
           ui.button({ text: "Retry", size: "small", disabled: !!target.pending, onPress: () => refresh(target, true) }),
         ]))
-        return ui.col({ w: 400, maxH: 560, px: 16, py: 12, gap: 12, scrollY: true,
+        return ui.col({ w: 400, maxH: 560, shrink: true, scrollY: true,
           fill: "surface-1", border: "border-base", radius: 8, shadow: "floating", role: "region", label: title,
-        }, children)
+        }, [
+          // Keep the padding inside the scrollable content so it remains visible at the end.
+          ui.col({ w: "full", px: 16, pt: 12, pb: 16, gap: 12 }, children),
+        ])
       })
     },
   })
@@ -296,6 +289,7 @@ module.exports = plugin.defineWindow(ctx => {
   Sessions.RoutedChanged.Connect(route)
   ctx.Disposing.Connect(() => {
     disposed = true
+    close()
     scope?.runs.dispose()
     scope?.quotas.dispose()
   })

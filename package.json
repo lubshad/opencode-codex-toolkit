@@ -30,14 +30,17 @@
     "rune/package.json",
     "rune/init.js",
     "rune/quota-display.js",
-    "rune/quota-refresh.js"
+    "rune/quota-refresh.js",
+    "rune/accounts.js",
+    "rune/workflows.js"
   ],
   "scripts": {
     "build:server": "bun build index.ts --target=node --format=esm --external '@opencode/*' --outfile dist/index.js",
     "build:gui": "vite build",
     "build:tui": "vite build --config vite.tui.config.ts",
-    "build": "npm run build:server && npm run build:gui && npm run build:tui",
-    "prepack": "npm run build"
+    "build": "npm run build:server && npm run build:gui && npm run build:tui && npm run build:rune",
+    "prepack": "npm run build",
+    "build:rune": "bun build rune-workflows.ts --target=browser --format=cjs --outfile rune/workflows.js"
   },
   "dependencies": {
     "@opencode/plugin": "^2.4.3"
