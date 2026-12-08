@@ -13,7 +13,7 @@ npm pack --dry-run
 ```
 
 - `--conditions=browser` selects Solid's reactive browser build, which the sign-in polling test needs.
-- `npm pack --dry-run` runs `prepack` to build all three bundles. Confirm the file list contains `README.md`, `package.json`, `dist/index.js`, `dist/tui.js`, and `dist/gui-experimental.cjs`.
+- `npm pack --dry-run` runs `prepack` to build all three bundles. Confirm the list also includes `rune/plugin.toml` and `rune/init.js`, which Rune loads directly without a build.
 - For iterative builds without packing, use `npm run build` or `build:server`, `build:gui`, and `build:tui` individually.
 
 ## Try a local build in OpenCode
@@ -29,6 +29,14 @@ After `npm run build`, replace the npm entry in your global OpenCode config's `p
 
 The directory's `package.json` resolves all three parts. Open a Desktop session or run `/codex` in the TUI and verify **Codex Usage** appears. When testing account changes, use sign-ins you control on a test server: switching changes the active account on the whole server, importing can change that selection, and reset redemption consumes a real credit. Use the unit tests for cap handling and reset-related checks rather than exhausting real quota or redeeming a real credit.
 
+For Rune, launch the app with `--plugin-dir "$PWD/rune"` and open a session. Verify both the badge and `/codex` open the native dialog. To verify registration without a live account, use Rune's built-in session scene:
+
+```sh
+opencode-rune --scene session --snap /path/to/scene.png --tree /path/to/tree.json --plugin-dir "$PWD/rune"
+```
+
+The tree should contain a **Show Codex usage** button. See the [Rune API research note](rune-plugin-research.md) for the upstream contract, installation paths, and scope.
+
 ## Source map
 
 | Change or investigate | Start here |
@@ -36,6 +44,7 @@ The directory's `package.json` resolves all three parts. Open a Desktop session 
 | Terminal footer, picker and account actions | [`tui.tsx`](../../tui.tsx), [`tui-display.ts`](../../tui-display.ts), and [`tui-actions.ts`](../../tui-actions.ts). Run `/codex` in the full-screen TUI to try the local build. |
 | Server registration and shutdown | [`index.ts`](../../index.ts) wires quota, rotation, image jobs, and legacy state cleanup together. |
 | Desktop badge, migration, account menu, and quota refresh | [`quota-header.tsx`](../../quota-header.tsx) renders the session header; [`quota-display.ts`](../../quota-display.ts) selects the badge reading for both displays and merges active-only snapshots. |
+| Rune badge, native dialog, and quota RPC | [`rune/init.js`](../../rune/init.js) registers the Rune UI, scopes requests to the routed server, and handles the native dialog's refresh and account actions. |
 | Browser sign-in and redirect retries | [`browser-sign-in.ts`](../../browser-sign-in.ts) owns a single OAuth attempt, from connect through cancellation or completion. Desktop and terminal own their prompts; [`quota-refresh.ts`](../../quota-refresh.ts) schedules Desktop status checks. |
 | Verified replacement and reset-credit retries (both displays) | [`account-operations.ts`](../../account-operations.ts) rechecks the confirmed identity before changing credentials and retains a redemption key when a reply is lost. Each display owns its prompt and feedback. |
 | Quota freshness and browser credential checks | [`quota-readings.ts`](../../quota-readings.ts) owns pending reads, adaptive refresh delays and rotation snapshots per plugin instance. [`quota-status.ts`](../../quota-status.ts) resolves credentials and invalidates readings after redemption; [`legacy-codex.ts`](../../legacy-codex.ts) verifies workspace identity and calls Codex. |

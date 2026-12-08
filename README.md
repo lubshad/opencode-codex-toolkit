@@ -1,6 +1,6 @@
 # OpenCode Codex Toolkit
 
-`opencode-codex-toolkit` is an **OpenCode V2 plugin** for saved ChatGPT Codex browser sign-ins. It shows quota in OpenCode Desktop and the terminal, switches eligible accounts when a Codex request hits a subscription cap, and adds a tool to generate or edit images using included Codex usage.
+`opencode-codex-toolkit` is an **OpenCode V2 plugin** for saved ChatGPT Codex browser sign-ins. It shows quota in OpenCode Desktop (Electron), OpenCode Rune, and the terminal, switches eligible accounts when a Codex request hits a subscription cap, and adds a tool to generate or edit images using included Codex usage.
 
 [npm package](https://www.npmjs.com/package/opencode-codex-toolkit) · [Developer README](https://github.com/lubshad/opencode-codex-toolkit/blob/main/docs/development/README.md) · [AI discovery index](https://github.com/lubshad/opencode-codex-toolkit/blob/main/llms.txt)
 
@@ -15,12 +15,26 @@ Use OpenCode V2 with the [server and Desktop plugin APIs](https://opencode.ai/do
 }
 ```
 
-OpenCode resolves the package from npm. One entry loads the server, Desktop, and TUI components; you do not need to run `npm install` in your project or install Bun or the Codex CLI.
+OpenCode resolves the package from npm. One entry loads the server, Electron, and TUI components; you do not need to run `npm install` in your project or install Bun or the Codex CLI. Rune needs the separate companion below.
 
 - **Terminal (TUI):** Run `opencode`, then type **`/codex`**. Use **↑/↓** to select an account and **Enter** to view quota bars, reset times, and account actions.
-- **Desktop:** Open the **Codex Usage** badge in the session header.
+- **Desktop (Electron):** Open the **Codex Usage** badge in the session header.
 
 In either interface, choose **Add account** if you need a compatible sign-in. Use **Codex browser (legacy)** (`chatgpt-browser`), not an OpenAI API key, device-code sign-in, or token-sharing sign-in.
+
+## OpenCode Rune
+
+Rune does not load Electron's `./gui-experimental` entry. Keep the toolkit in the connected server's `opencode.json(c)`, then copy the contents of `rune/` from this checkout or a package that includes it into `<Rune data>/plugins/opencode-codex-toolkit/`. `plugin.toml` and `init.js` should be directly inside that directory.
+
+| OS | Default Rune data directory |
+| --- | --- |
+| Linux | `${XDG_DATA_HOME:-$HOME/.local/share}/rune-opencode` |
+| macOS | `~/Library/Application Support/rune-opencode` |
+| Windows | `%APPDATA%\rune-opencode` |
+
+Launch Rune and approve **Codex Usage** when prompted. In a session, click the badge or run `/codex` to see the quota windows and reset credits, switch saved accounts, or redeem a credit after confirmation. Use Electron or the TUI to add, reconnect, migrate, import, or export sign-ins.
+
+Use a Rune build with plugin contract **1.15 or newer** (for example, [dev-557](https://github.com/anomalyco/opencode-rune/releases/tag/v0.0.0-dev-557)). For a one-launch development test, pass `--plugin-dir /absolute/path/to/opencode-codex-toolkit/rune` to the Rune executable. This skips the trust prompt, so only point it at trusted code.
 
 ## Features
 
@@ -108,7 +122,7 @@ Without `path`, the output is saved under `~/.local/share/opencode/disk-tmp/open
 
 | Symptom | What to check |
 | --- | --- |
-| No badge or `/codex` command | Check the package in the connected server's plugin configuration and use a build with the `./tui` export for terminal sessions. |
+| No badge or `/codex` command | Check the package on the connected server. For Rune, also check that the native companion is installed and enabled in **Settings → Extensions → Plugins**. |
 | **No saved ChatGPT accounts** | Choose **Add account** in the popover. |
 | **Codex limits unavailable** | Confirm the connected OpenCode server loads the plugin. If only one account fails verification, retry or reconnect that account. |
 | Browser callback cannot reach the server | In the sign-in dialog, expand **Signing in from another device?** and submit the redirect URL before the sign-in expires. |
@@ -122,7 +136,7 @@ Without `path`, the output is saved under `~/.local/share/opencode/disk-tmp/open
 | Package export | File | Host |
 | --- | --- | --- |
 | `.` | `dist/index.js` (ESM) | OpenCode server: quota RPC, account rotation, image tool, and legacy profile cleanup. |
-| `./gui-experimental` | `dist/gui-experimental.cjs` (CommonJS) | OpenCode Desktop: session header, account controls, and native import/export dialogs. |
+| `./gui-experimental` | `dist/gui-experimental.cjs` (CommonJS) | OpenCode Desktop (Electron): session header, account controls, and native import/export dialogs. |
 | `./tui` | `dist/tui.js` (ESM) | OpenCode terminal: prompt footer, `/codex` picker, and keyboard account actions. |
 
-This package is loaded by OpenCode, not run as a standalone CLI or imported as a general-purpose SDK. The npm tarball includes all three bundles, the manifest, and this README. For local builds, tests, and release checks, see the [developer README](https://github.com/lubshad/opencode-codex-toolkit/blob/main/docs/development/README.md).
+This package is loaded by OpenCode, not run as a standalone CLI or imported as a general-purpose SDK. The npm tarball includes all three bundles, the separately loaded Rune companion under `rune/`, the manifest, and this README. For local builds, tests, and release checks, see the [developer README](https://github.com/lubshad/opencode-codex-toolkit/blob/main/docs/development/README.md).
