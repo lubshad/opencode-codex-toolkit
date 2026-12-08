@@ -1,6 +1,8 @@
 # OpenCode Codex Toolkit
 
-`opencode-codex-toolkit` is an **OpenCode V2 plugin** for saved ChatGPT Codex browser sign-ins. It shows quota in OpenCode Desktop (Electron), OpenCode Rune, and the terminal, switches eligible accounts when a Codex request hits a subscription cap, and adds a tool to generate or edit images using included Codex usage.
+`opencode-codex-toolkit` is an **OpenCode V2 plugin** for saved ChatGPT Codex browser sign-ins. It shows quota, switches eligible accounts when a Codex request hits a subscription cap, and adds a tool to generate or edit images using included Codex usage.
+
+**Supported apps:** [OpenCode Rune](#opencode-rune), the new native desktop app; OpenCode Desktop (Electron); and the OpenCode terminal (TUI). Rune support is included in the npm package as a native companion.
 
 [npm package](https://www.npmjs.com/package/opencode-codex-toolkit) · [Developer README](https://github.com/lubshad/opencode-codex-toolkit/blob/main/docs/development/README.md) · [AI discovery index](https://github.com/lubshad/opencode-codex-toolkit/blob/main/llms.txt)
 
@@ -19,8 +21,9 @@ OpenCode resolves the package from npm. One entry loads the server, Electron, an
 
 - **Terminal (TUI):** Run `opencode`, then type **`/codex`**. Use **↑/↓** to select an account and **Enter** to view quota bars, reset times, and account actions.
 - **Desktop (Electron):** Open the **Codex Usage** badge in the session header.
+- **Desktop (Rune):** Install the [native companion](#opencode-rune), then open the **Codex Usage** badge or run **`/codex`** in a session.
 
-In either interface, choose **Add account** if you need a compatible sign-in. Use **Codex browser (legacy)** (`chatgpt-browser`), not an OpenAI API key, device-code sign-in, or token-sharing sign-in.
+In any of these interfaces, choose **Add account** if you need a compatible sign-in. Use **Codex browser (legacy)** (`chatgpt-browser`), not an OpenAI API key, device-code sign-in, or token-sharing sign-in.
 
 ## OpenCode Rune
 
