@@ -1,22 +1,17 @@
 import type { QuotaAccount, ResetWindow } from "./quota-rpc"
+import { quotaWindows as windows, remaining as quotaRemaining, resetTime } from "./rune/quota-display.js"
 
-export function windows(account: QuotaAccount) {
-  const short = account.windows.filter(w => w.minutes < 10080).sort((a, b) => a.minutes - b.minutes)[0]
-  const weekly = account.windows.find(w => w.minutes === 10080)
-  const name = short ? (short.minutes % 60 ? `${short.minutes}m` : `${short.minutes / 60}h`) : "5h"
-  return { short, weekly, name }
-}
-
-export { quotaBadge as badge } from "./quota-display"
+export { quotaBadge as badge } from "./rune/quota-display.js"
 
 export function pickerQuota(account: QuotaAccount) {
   const ready = account.state === "ready"
   const { short, weekly, name } = windows(account)
   const percent = (w?: ResetWindow) => {
-    if (!ready || w?.remaining == null) return "—"
-    if (w.remaining > 0 && w.remaining < 1) return "<1%"
-    if (w.remaining > 99 && w.remaining < 100) return ">99%"
-    return `${Math.round(w.remaining)}%`
+    const remaining = quotaRemaining(w)
+    if (!ready || remaining == null) return "—"
+    if (remaining > 0 && remaining < 1) return "<1%"
+    if (remaining > 99 && remaining < 100) return ">99%"
+    return `${Math.round(remaining)}%`
   }
   return { short: percent(short), weekly: percent(weekly),
     credits: !ready || account.resetCredits == null ? "—" : String(account.resetCredits), window: name }
@@ -28,18 +23,15 @@ export function filterAccounts(accounts: readonly QuotaAccount[], query: string)
 }
 
 function quotaRow(name: string, w: ResetWindow | undefined, now: number) {
-  const remaining = w?.remaining
+  const remaining = quotaRemaining(w)
   const width = 12
   const cells = remaining == null || remaining <= 0 ? 0 : remaining >= 100 ? width
     : Math.max(1, Math.min(width - 1, Math.round(remaining * width / 100)))
-  const mins = w?.reset == null ? undefined : Math.ceil((w.reset - now) / 60000)
-  const duration = mins == null ? undefined
-    : mins >= 1440 ? `${Math.floor(mins / 1440)}d ${Math.floor(mins / 60) % 24}h`
-    : mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins}m`
+  const time = resetTime(w?.reset, now)
   return { name, remaining: remaining == null ? "Unavailable" : `${remaining}% left`,
     filled: "█".repeat(cells), track: remaining == null ? "" : "░".repeat(width - cells),
-    reset: mins == null ? (w ? "Reset time unavailable" : undefined)
-      : mins > 0 ? `Resets in ${duration}` : "Reset time passed" }
+    reset: time.state === "unknown" ? (w ? "Reset time unavailable" : undefined)
+      : time.state === "pending" ? `Resets in ${time.duration}` : "Reset time passed" }
 }
 
 function timestamp(value: number, now: number, showToday: boolean) {
@@ -55,8 +47,9 @@ function timestamp(value: number, now: number, showToday: boolean) {
 
 export function accountDetails(account: QuotaAccount, now = Date.now()) {
   const ready = account.state === "ready"
-  // The quota summary is formatted by readUsage as "email · plan", with the plan optional.
-  const [subtitle, plan] = ready ? (account.summary ?? account.description).split(" · ", 2) : [account.description]
+  // Older servers may only send a formatted summary.
+  const [subtitle, plan] = !ready ? [account.description] : account.email ? [account.email, account.plan]
+    : (account.summary ?? account.description).split(" · ", 2)
   const title = [account.label, plan && (plan[0].toUpperCase() + plan.slice(1)), account.active && "Active"]
     .filter(Boolean).join(" · ")
   const { short, weekly, name } = windows(account)

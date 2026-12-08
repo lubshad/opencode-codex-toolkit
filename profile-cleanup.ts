@@ -3,35 +3,40 @@ import { rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import type { Plugin } from "@opencode/plugin"
+import { accountReadings } from "./account-readings"
 
 export const profilesDirectory = join(process.env.HOME || homedir(), ".local/share/opencode-codex-toolkit/profiles")
 export const profileName = (id: string) => createHash("sha256").update(id).digest("hex")
 
-export function watchProfileRemoval(ctx: Plugin.Context, directory = profilesDirectory) {
+export function watchProfileRemoval(ctx: Plugin.Context, directory = profilesDirectory, readings = accountReadings(ctx.storage)) {
   const shutdown = new AbortController()
 
   async function reconcile() {
     try {
-      const keys: string[] = []
+      const accounts = new Map<string, boolean>()
       for (const prefix of ["profile/", "quota/", "credit-expiry/"]) {
         let after: string | undefined
         do {
           const page = await ctx.storage.scan({ prefix, after, limit: 100 })
-          keys.push(...page.entries.map(entry => entry.key))
+          for (const { key } of page.entries) {
+            const id = key.slice(prefix.length)
+            // profile/ is scanned first and is the only legacy directory link.
+            if (!accounts.has(id)) accounts.set(id, prefix === "profile/")
+          }
           after = page.next
         } while (after)
       }
       // Read the account list last so a concurrently added account isn't mistaken for an orphan.
       const integration = await ctx.integration.get({ integrationID: "openai" })
       const ids = new Set(integration.data.connections.flatMap(c => c.type === "credential" ? [c.id] : []))
-      for (const key of keys) {
+      for (const [id, hasProfile] of accounts) {
         if (shutdown.signal.aborted) return
-        const id = key.slice(key.indexOf("/") + 1)
         if (ids.has(id)) continue
         // Only profile/ entries link this server's credential to a legacy directory.
         // Another server sharing HOME can have folders absent from our credential list.
-        if (key.startsWith("profile/")) await rm(join(directory, profileName(id)), { recursive: true, force: true, maxRetries: 3 })
-        await ctx.storage.remove(key)
+        if (hasProfile) await rm(join(directory, profileName(id)), { recursive: true, force: true, maxRetries: 3 })
+        await readings.remove(id)
+        if (hasProfile) await ctx.storage.remove(`profile/${id}`)
       }
     } catch (error) {
       if (!shutdown.signal.aborted) console.error("Codex profile cleanup failed:", error)

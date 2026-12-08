@@ -49,9 +49,11 @@ export async function readUsage(login: LegacyLogin, signal?: AbortSignal) {
       reset: Number.isSafeInteger(w.reset_at) ? w.reset_at * 1000 : null })
   }
   const count = data.rate_limit_reset_credits?.available_count
+  const plan = typeof data.plan_type === "string" && data.plan_type ? data.plan_type : undefined
   return { identity: JSON.stringify([data.email.toLowerCase(), data.account_id]), observed,
-    summary: [data.email, data.plan_type].filter(Boolean).join(" · "),
-    description: [data.email, data.plan_type, data.account_id].filter(Boolean).join(" · "), windows,
+     email: data.email as string, plan,
+     summary: [data.email, plan].filter(Boolean).join(" · "),
+     description: [data.email, plan, data.account_id].filter(Boolean).join(" · "), windows,
     resetCredits: Number.isSafeInteger(count) && count >= 0 ? count as number : null,
     included: data.rate_limit?.allowed === true && data.rate_limit.limit_reached === false &&
       data.spend_control?.reached !== true && windows.length > 0 && windows.every(w => w.remaining !== null && w.remaining > 0),

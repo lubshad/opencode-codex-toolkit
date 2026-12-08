@@ -1,5 +1,6 @@
 import type { Plugin } from "@opencode/plugin"
 import type { ResetWindow } from "./quota-rpc"
+import type { AccountReadings } from "./account-readings"
 import { legacyMethod } from "./legacy-codex.ts"
 
 const provider = { providerID: "openai" }
@@ -59,7 +60,6 @@ async function earlyCap(response: Response) {
 }
 
 let switching = Promise.resolve()
-type Cooldown = { until: number; known: boolean }
 const minimumHeadroom = 10
 
 function quotaPriority(windows: ResetWindow[]) {
@@ -72,7 +72,7 @@ function quotaPriority(windows: ResetWindow[]) {
 
 export async function setupAccountRotation(
   ctx: Plugin.Context,
-  readQuota: (id: string, now: number) => Promise<ResetWindow[]>,
+  readings: Pick<AccountReadings, "recordCap" | "rotation">,
 ) {
   const requests = new WeakMap<Request, string>()
   const sockets = new Map<string, string>()
@@ -80,10 +80,7 @@ export async function setupAccountRotation(
 
   async function rotate(id: string, reset: number | undefined) {
     const now = Date.now()
-    const previous = await ctx.storage.get(`quota/${id}`) as Cooldown | undefined
-    if (reset || !previous?.known || previous.until <= now) {
-      await ctx.storage.set(`quota/${id}`, { until: reset ?? now + 300_000, known: !!reset })
-    }
+    await readings.recordCap(id, now, reset)
     // A late cap still belongs to the original account, not the new selection.
     const stillSelected = async () => {
       const active = await ctx.integration.connection.active("openai")
@@ -96,13 +93,16 @@ export async function setupAccountRotation(
     const candidates: { account: Account; priority: ReturnType<typeof quotaPriority> }[] = []
     for (const account of result.data.connections) {
       if (account.type !== "credential" || account.method !== "oauth" || account.status) continue
-      const cooldown = await ctx.storage.get(`quota/${account.id}`) as Cooldown | undefined
-      if (cooldown && cooldown.until > now) {
+      if (account.id === id) {
+        const { cooldown } = await readings.rotation(id, now)
+        if (cooldown?.known) earliest = Math.min(earliest, cooldown.until)
+        continue
+      }
+      const { cooldown, windows } = await readings.rotation(account.id, now)
+      if (cooldown) {
         if (cooldown.known) earliest = Math.min(earliest, cooldown.until)
         continue
       }
-      if (account.id === id) continue
-      const windows = await readQuota(account.id, now)
       const exhausted = windows.filter(window => window.remaining === 0)
       if (exhausted.length) {
         const reset = Math.max(...exhausted.map(window => window.reset ?? Infinity))

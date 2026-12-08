@@ -7,6 +7,7 @@ import { accountDetails, actions, badge } from "./tui-display"
 import { accountActions } from "./tui-actions"
 import { pickAccount } from "./tui-picker"
 import { watchQuotaRuns } from "./quota-run-refresh"
+import { quotaRefresh } from "./rune/quota-refresh.js"
 import { inactiveImportRequired } from "./export-errors"
 
 const detailsWidth = 60 // OpenCode's medium dialog.
@@ -100,26 +101,24 @@ export default Plugin.define({
     const { signal } = lifetime
     const perform = accountActions(ctx, signal)
     const [active, setActive] = createSignal<QuotaAccount>()
-    let revision = 0
     let busy = false
 
-    async function load(all: boolean, requestSignal = signal) {
-      const seq = ++revision
-      const { accounts, refreshAfterMs } = await ctx.client.rpc(quotaRpc).status({
-        activeOnly: !all, includeCreditExpiry: all,
-      }, { signal: requestSignal }) as QuotaStatus
-      requestSignal.throwIfAborted()
-      if (seq === revision) {
-        setActive(accounts.find(a => a.active))
-        runs.observed(refreshAfterMs)
-      }
-      return accounts.sort((a, b) => Number(b.active) - Number(a.active))
+    const quotas = quotaRefresh(({ activeOnly, includeCreditExpiry, signal: requestSignal }) =>
+      ctx.client.rpc(quotaRpc).status({ activeOnly, includeCreditExpiry }, { signal: requestSignal ?? signal }) as Promise<QuotaStatus>,
+    snapshot => {
+      setActive(snapshot.active)
+      runs.observed(snapshot.refreshAfterMs)
+    })
+    async function load(requestSignal = signal) {
+      const snapshot = await quotas.refresh({ includeCreditExpiry: true, signal: requestSignal })
+      if (snapshot.error || !snapshot.accounts) throw new Error("Codex usage unavailable")
+      return [...snapshot.accounts].sort((a, b) => Number(b.active) - Number(a.active))
     }
-    const refresh = async () => { await load(false).catch(() => {}) }
-    const runs = watchQuotaRuns(ctx.data, refresh)
+    const refresh = async (force = false) => { await quotas.refresh({ activeOnly: true, force }).catch(() => {}) }
+    const runs = watchQuotaRuns(ctx.data, () => refresh())
     const stopFooter = ctx.ui.slot({ append: "prompt.footer.status",
       render: () => <text fg={ctx.theme.text.base}>{badge(active())}</text> })
-    const stopSwitch = ctx.data.on("credential.switched", e => { if (e.data.integrationID === "openai") refresh() })
+    const stopSwitch = ctx.data.on("credential.switched", e => { if (e.data.integrationID === "openai") void refresh(true) })
     refresh()
 
     async function run() {
@@ -133,7 +132,7 @@ export default Plugin.define({
           () => loading.abort())
         let accounts: QuotaAccount[]
         try {
-          accounts = await load(true, AbortSignal.any([signal, loading.signal]))
+          accounts = await load(AbortSignal.any([signal, loading.signal]))
         } catch (error) {
           if (loading.signal.aborted) return
           throw error
@@ -161,7 +160,7 @@ export default Plugin.define({
               : action === "Export account" && (error as NodeJS.ErrnoException)?.code === "EEXIST" ? "Choose a new filename; the file already exists."
               : `${action} did not complete. Check the account and try again.` })
           }
-          accounts = await load(true)
+          accounts = await load()
         }
       } catch {
         if (!signal.aborted) toast.show({ variant: "error", message: "Codex usage unavailable. Run /codex to retry." })
@@ -171,6 +170,7 @@ export default Plugin.define({
       group: "Codex", slash: { name: "codex" }, palette: true, run }] }))
     return () => {
       lifetime.abort()
+      quotas.dispose()
       if (busy) dialog.clear()
       stopFooter(); stopSwitch(); runs.dispose()
     }

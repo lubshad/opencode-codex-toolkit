@@ -32,7 +32,7 @@ Rune does not load Electron's `./gui-experimental` entry. Keep the toolkit in th
 | macOS | `~/Library/Application Support/rune-opencode` |
 | Windows | `%APPDATA%\rune-opencode` |
 
-Launch Rune and approve **Codex Usage** when prompted. In a session, click the badge or run `/codex` to see the quota windows and reset credits, switch saved accounts, or redeem a credit after confirmation. Use Electron or the TUI to add, reconnect, migrate, import, or export sign-ins.
+Launch Rune and approve **Codex Usage** when prompted. In a session, click the badge or run `/codex` to open the popover under the badge. Use the account's **⋯** menu to switch accounts, or redeem a reset credit after confirmation. **Add account** and **Reconnect** open Rune’s provider picker; choose OpenAI and the toolkit’s browser sign-in method. Use Electron or the TUI to migrate, import, or export sign-ins.
 
 Use a Rune build with plugin contract **1.15 or newer** (for example, [dev-557](https://github.com/anomalyco/opencode-rune/releases/tag/v0.0.0-dev-557)). For a one-launch development test, pass `--plugin-dir /absolute/path/to/opencode-codex-toolkit/rune` to the Rune executable. This skips the trust prompt, so only point it at trusted code.
 

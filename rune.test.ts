@@ -1,15 +1,17 @@
 import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { runInNewContext } from "node:vm"
+import { createRequire } from "node:module"
 
 const source = readFileSync(new URL("./rune/init.js", import.meta.url), "utf8")
+const requireRune = createRequire(new URL("./rune/init.js", import.meta.url))
 const account = (label: string, active: boolean) => ({
   id: label, identity: `${label}-workspace`, label, active, state: "ready", resetCredits: 1,
   windows: [{ minutes: 300, remaining: 72, reset: null }],
 })
 type Call = [string, string, Record<string, unknown>, { server: string; directory: string }]
 const ok = (output: unknown) => ({ ok: true, json: { output } })
-type Node = { text?: string; onPress?: () => Promise<void>; children?: Node[] }
+type Node = { key?: string; text?: string; onPress?: () => Promise<void>; children?: Node[] }
 
 function mount(reply: (...call: Call) => unknown) {
   const calls: Call[] = []
@@ -18,12 +20,15 @@ function mount(reply: (...call: Call) => unknown) {
   const timers = new Set<() => Promise<void>>()
   const signal = (key: string) => ({ Connect(fn: (...args: any[]) => unknown) { events.set(key, fn) } })
   let session = { id: "session-a", serverId: "server-a", directory: "/a" }
-  let dialog = ""
+  let narrow = false
+  let popover: { id: string; anchorKey: string; side: string; align: string } | undefined
   let confirm = async () => false
-  let slot: { at: string; render(view: unknown, props: unknown): Node }
+  let menu: { anchorKey: string; items: { id: string; title: string }[] } | undefined
+  let slot: { at: string; order: number; render(view: unknown, props: unknown): Node }
   let command: { slash: { name: string }; run(): Promise<void> }
   let panel: { render(view: unknown): Node }
   const view = { Memo: (_key: string, _version: string, build: () => Node) => build() }
+  const container = (props: Node, children: Node[]) => ({ ...props, children })
   const module = { exports: (_ctx: unknown) => {} }
   runInNewContext(source, {
     module,
@@ -32,8 +37,12 @@ function mount(reply: (...call: Call) => unknown) {
       if (name === "@opencode/ui") return {
         button: (props: Node) => props,
         text: (text: string) => ({ text }),
-        col: (_props: Node, children: Node[]) => ({ children }),
+        col: container,
+        row: container,
+        box: container,
+        divider: () => ({}),
       }
+      if (name === "./quota-refresh" || name === "./quota-display") return requireRune(name)
       throw new Error(`Unexpected Rune module ${name}`)
     },
     task: {
@@ -49,30 +58,37 @@ function mount(reply: (...call: Call) => unknown) {
         IsLive: () => true, CanWrite: () => true, Connected: signal("connected"), OnEvent: signal,
         RpcAsync: async (...call: Call) => { calls.push(call); return reply(...call) },
       },
+      Popover: {
+        IsOpen: (id: string) => popover?.id === id,
+        Open: (spec: typeof popover) => { popover = spec },
+        Close: () => { popover = undefined },
+      },
+      Menu: { OpenAsync: (spec: typeof menu) => { menu = spec; return "switch" } },
+      Layout: { Narrow: () => narrow },
       Dialog: {
-        IsOpen: (id: string) => dialog === id,
-        Open: (id: string) => { dialog = id },
-        Close: () => { dialog = "" },
+        AnyOpen: () => false,
         ConfirmAsync: () => confirm(),
       },
-      System: { RandomId: () => crypto.randomUUID() },
+      System: { RandomId: () => crypto.randomUUID(), Now: () => 1_000 },
       Toast: { Info() {}, Success() {}, Error() {} },
       I18n: { Locale: () => ({ id: "en" }) },
     },
     CreateSignal: () => ({ Fire() {}, Version: () => 1 }),
     AddSlot: (spec: typeof slot) => { slot = spec },
-    AddDialog: (spec: typeof panel) => { panel = spec },
+    AddPopover: (spec: typeof panel) => { panel = spec },
     AddCommand: (spec: typeof command) => { command = spec },
     Disposing: signal("dispose"),
   })
   function flatten(node: Node): Node[] { return [node, ...(node.children ?? []).flatMap(flatten)] }
+  function badge() { return slot.render(view, { sessionId: session.id, active: true }).children![0] }
   return {
     calls, jobs, timers,
     emit: (name: string, data?: unknown) => events.get(name)!(data),
     route(next: typeof session) { session = next; events.get("route")!() },
     confirm(fn: () => Promise<boolean>) { confirm = fn },
-    badge: () => slot.render(view, { sessionId: session.id, active: true }),
-    trigger: () => { expect(slot.at).toBe("session.header"); expect(command.slash.name).toBe("codex"); return command.run() },
+    badge, slot: () => slot, popover: () => popover, menu: () => menu,
+    setNarrow() { narrow = true },
+    trigger: () => { expect(command.slash.name).toBe("codex"); return command.run() },
     nodes: () => flatten(panel.render(view)),
   }
 }
@@ -84,13 +100,26 @@ test("Rune opens Codex Usage and switches accounts through the routed server", a
     ? ok({ accounts: input.activeOnly ? [a] : [a, b] })
     : ok({}))
   await rune.jobs[0]
-  expect(rune.badge().text).toBe("Codex · Work · 5h 72%")
+  expect(rune.badge().children?.map(node => node.text)).toEqual(["Codex · Work · 5h 72%", "▾"])
+  expect(rune.slot()).toMatchObject({ at: "session.header", order: 9 })
+  await rune.badge().onPress!()
+  expect(rune.popover()).toMatchObject({ anchorKey: rune.badge().key, side: "bottom", align: "end" })
+  await rune.badge().onPress!()
+  expect(rune.popover()).toBeUndefined()
   await rune.trigger()
-  expect(rune.nodes().map(node => node.text)).toContain("5h: 72% remaining")
-  await rune.nodes().find(node => node.text === "Switch to this account")!.onPress!()
+  expect(rune.popover()?.anchorKey).toBe(rune.badge().key)
+  expect(rune.nodes().map(node => node.text)).toContain("72% remaining")
+  await rune.nodes().find(node => node.key === "codex-toolkit-account-menu-Personal")!.onPress!()
+  expect(rune.menu()).toMatchObject({
+    anchorKey: "codex-toolkit-account-menu-Personal",
+    items: [{ id: "switch", title: "Switch to this account" }, { id: "export", title: "Export account" }],
+  })
   expect(rune.calls).toContainEqual(["opencode-codex-toolkit.quota", "switchAccount", { id: "Personal" }, {
     server: "server-a", directory: "/a", timeout: 30,
   }])
+  rune.setNarrow()
+  await rune.trigger()
+  expect(rune.popover()?.anchorKey).toBe("narrow-location")
 })
 
 test("Rune never replaces the routed badge with a late reply from another server", async () => {
@@ -102,7 +131,7 @@ test("Rune never replaces the routed badge with a late reply from another server
   await rune.jobs[1]
   finish(ok({ accounts: [account("Old", true)] }))
   await rune.jobs[0]
-  expect(rune.badge().text).toContain("New")
+  expect(rune.badge().children?.[0].text).toContain("New")
 })
 
 test("Rune confirms credit redemption and reuses the key when a reply is lost", async () => {

@@ -23,21 +23,13 @@ async function signIn(ctx: Plugin.Context, signal: AbortSignal, account?: QuotaA
     signal.throwIfAborted()
     openBrowser(attempt.url)
     while (!signal.aborted) {
-      let watching = true
-      const watch = async () => {
-        try {
-          const state = await attempt.status()
-          if (!watching || signal.aborted) return
-          if (state !== "pending") {
-            complete = state === "complete"
-            ctx.ui.dialog.clear()
-            if (!complete) ctx.ui.toast.show({ message: "Sign-in did not complete.", variant: "error" })
-            return
-          }
-        } catch { /* Manual status checks are still available. */ }
-        if (watching && !signal.aborted) timer = setTimeout(watch, 2000)
-      }
-      let timer = setTimeout(watch, 2000)
+      let expired = false
+      const stop = attempt.watch(state => {
+        if (state === "pending") return
+        complete = state === "complete"
+        expired = !complete
+        ctx.ui.dialog.clear()
+      })
       let code: string | undefined
       try {
         code = await ctx.ui.dialog.prompt({
@@ -45,23 +37,17 @@ async function signIn(ctx: Plugin.Context, signal: AbortSignal, account?: QuotaA
           description: `Sign in with your browser:\n${attempt.url}\n\nWaiting for authorization.${attempt.paste ? " For remote sign-in, paste the full redirect URL." : ""}`,
           placeholder: attempt.paste ? "Redirect URL (optional)" : "Enter to check sign-in",
         })
-      } finally { watching = false; clearTimeout(timer) }
+      } finally { stop() }
       if (complete) return "Account connected."
+      if (expired) throw new Error("Sign-in did not complete.")
       if (code === undefined || signal.aborted) return
-      if (attempt.paste && code.trim()) {
-        try { await attempt.submit(code) } catch {
-          if (signal.aborted) return
-          const status = await attempt.status()
-          if (status === "complete") return "Account connected."
-          if (status !== "pending") throw new Error("Sign-in did not complete.")
-          ctx.ui.toast.show({ message: "Check the full redirect URL and try again.", variant: "error" })
-          continue
-        }
-      }
-      const status = await attempt.status()
+      const { status, redirectRejected } = attempt.paste && code.trim() ? await attempt.submit(code)
+        : { status: await attempt.status(), redirectRejected: false }
+      if (signal.aborted) return
       if (status === "complete") { complete = true; return "Account connected." }
       if (status !== "pending") throw new Error("Sign-in did not complete.")
-      ctx.ui.toast.show({ message: "Still waiting for browser authorization." })
+      ctx.ui.toast.show(redirectRejected ? { message: "Check the full redirect URL and try again.", variant: "error" }
+        : { message: "Still waiting for browser authorization." })
     }
   } finally {
     await attempt.cancel()

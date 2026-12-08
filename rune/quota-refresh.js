@@ -1,0 +1,147 @@
+/** @typedef {import("../quota-rpc").QuotaAccount} Account */
+/** @typedef {{activeOnly?: boolean, includeCreditExpiry?: boolean, force?: boolean, signal?: AbortSignal}} RefreshOptions */
+/** @typedef {{accounts: Account[] | undefined, active: Account | undefined, error: boolean, refreshAfterMs?: number}} Snapshot */
+
+/**
+ * Owns reply precedence and retains full account details across active-only reads.
+ * @param {(options: {activeOnly: boolean, includeCreditExpiry: boolean, signal?: AbortSignal}) => Promise<import("../quota-rpc").QuotaStatus>} request
+ * @param {(snapshot: Snapshot) => void} publish
+ */
+function quotaRefresh(request, publish) {
+  /** @type {Snapshot} */
+  let snapshot = { accounts: undefined, active: undefined, error: false }
+  /** @type {{activeOnly: boolean, includeCreditExpiry: boolean, result: Promise<Snapshot>} | undefined} */
+  let latest
+  let pending = false
+  let disposed = false
+
+  function applyActive(accounts, active, includeCreditExpiry) {
+    return accounts?.map(account => {
+      if (account.id !== active?.id) return account.active ? { ...account, active: false } : account
+      const same = account.identity === active.identity && account.state === active.state
+      return {
+        ...active,
+        creditExpiry: same && !includeCreditExpiry && account.resetCredits === active.resetCredits
+          ? active.creditExpiry ?? account.creditExpiry : active.creditExpiry,
+        replacementID: same && active.state === "reconnect" ? account.replacementID : active.replacementID,
+      }
+    })
+  }
+
+  /** @param {RefreshOptions} [options] */
+  async function refresh({ activeOnly = false, includeCreditExpiry = false, force = false, signal } = {}) {
+    if (disposed) return snapshot
+    signal?.throwIfAborted()
+    if (!force && pending && activeOnly) return snapshot
+    // A forced badge refresh (e.g. account switched) supersedes an in-flight full read
+    // with another full read so the caller always gets a coherent account list.
+    if (pending && latest && !latest.activeOnly) {
+      activeOnly = false
+      includeCreditExpiry ||= latest.includeCreditExpiry
+    }
+    const job = { activeOnly, includeCreditExpiry, result: Promise.resolve(snapshot) }
+    latest = job
+    pending = true
+    job.result = read()
+    const result = await job.result
+    signal?.throwIfAborted()
+    return result
+
+    async function read() {
+      try {
+        const result = await request({ activeOnly, includeCreditExpiry, signal })
+        if (!Array.isArray(result.accounts)) throw new Error("Invalid Codex status")
+        if (!disposed && !signal?.aborted && latest === job) {
+          const active = result.accounts.find(account => account.active)
+          snapshot = {
+            active,
+            accounts: activeOnly ? applyActive(snapshot.accounts, active, includeCreditExpiry) : result.accounts,
+            error: activeOnly ? snapshot.error : false,
+            refreshAfterMs: result.refreshAfterMs,
+          }
+          publish(snapshot)
+        }
+      } catch {
+        if (!disposed && !signal?.aborted && latest === job && !activeOnly) {
+          snapshot = { ...snapshot, error: true, refreshAfterMs: undefined }
+          publish(snapshot)
+        }
+      } finally {
+        if (latest === job) pending = false
+      }
+      return !disposed && latest !== job && latest ? latest.result : snapshot
+    }
+  }
+
+  return { refresh, dispose() { disposed = true } }
+}
+
+/**
+ * One timer for overlapping OpenAI runs; a completion during a read queues one final check.
+ * @template Timer
+ * @param {() => Promise<unknown>} refresh
+ * @param {{now: () => number, schedule: (fn: () => Promise<void>, ms: number) => Timer, cancel: (timer: Timer) => void}} clock
+ */
+function quotaPolling(refresh, clock) {
+  const running = new Set()
+  /** @type {Timer | undefined} */
+  let timer
+  let due = 0
+  let pending = false
+  let finalQueued = false
+  let disposed = false
+
+  function clear() {
+    if (timer !== undefined) clock.cancel(timer)
+    timer = undefined
+  }
+
+  function schedule() {
+    clear()
+    if (!disposed && !pending && running.size) {
+      timer = clock.schedule(() => {
+        timer = undefined
+        return check()
+      }, Math.max(0, due - clock.now()))
+    }
+  }
+
+  async function check() {
+    if (disposed || pending) return
+    pending = true
+    clear()
+    due = clock.now() + 60_000
+    try { await refresh() } catch { /* Keep the last reading. */ }
+    finally {
+      pending = false
+      if (finalQueued && !disposed) {
+        finalQueued = false
+        await check()
+      } else schedule()
+    }
+  }
+
+  return {
+    start(session) {
+      if (disposed || running.has(session)) return
+      running.add(session)
+      schedule()
+    },
+    finish(session) {
+      if (!running.delete(session)) return
+      if (pending) finalQueued = true
+      else return check()
+    },
+    observed(ms = 60_000) {
+      due = clock.now() + (Number.isFinite(ms) ? Math.max(0, ms) : 60_000)
+      schedule()
+    },
+    dispose() {
+      disposed = true
+      running.clear()
+      clear()
+    },
+  }
+}
+
+module.exports = { quotaRefresh, quotaPolling }

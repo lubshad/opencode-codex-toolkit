@@ -4,12 +4,17 @@ import type { Plugin } from "@opencode/plugin"
 import type { SessionHooks } from "@opencode/plugin/promise/session"
 import { setupAccountRotation } from "./account-rotation.ts"
 import type { ResetWindow } from "./quota-rpc"
+import { accountReadings } from "./account-readings"
 
 async function setup(quota?: Record<string, ResetWindow[]>, methods: Record<string, string> = {}) {
   const ids = quota ? ["first", ...Object.keys(quota)] : ["first", "second"]
   const accounts = ids.map(id => ({ id, type: "credential", method: "oauth" }))
   let active = accounts[0]
   const storage = new Map()
+  const reads = accountReadings({
+    get: async key => storage.get(key),
+    set: async (key, value) => { storage.set(key, value) },
+  } as Plugin.Context["storage"])
   const hooks = {} as { [K in keyof SessionHooks]: (event: SessionHooks[K]) => Promise<void> }
   await setupAccountRotation({
     session: {
@@ -33,7 +38,13 @@ async function setup(quota?: Record<string, ResetWindow[]>, methods: Record<stri
         active = accounts.find(account => account.id === credentialID)!
       },
     },
-  } as unknown as Plugin.Context, async id => quota?.[id] ?? [])
+  } as unknown as Plugin.Context, {
+    recordCap: reads.recordCap,
+    async rotation(id, now) {
+      const reading = await reads.rotation(id, now)
+      return reading.cooldown ? reading : { windows: quota?.[id] ?? [] }
+    },
+  })
 
   const scope = {
     sessionID: "test-session",

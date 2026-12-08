@@ -4,36 +4,18 @@ import { createEffect, createSignal, For, getOwner, onCleanup, onMount, runWithO
 import { createStore, reconcile } from "solid-js/store"
 import { accountTransferIpc, setupAccountTransferDesktop } from "./account-transfer-desktop"
 import { exportErrors, inactiveImportRequired } from "./export-errors"
-import { pollQuotaSignIn } from "./quota-refresh"
 import { watchQuotaRuns } from "./quota-run-refresh"
-import { activeSnapshot, quotaBadge } from "./quota-display"
+import { quotaBadge, quotaWindows, remaining as quotaRemaining, resetTime } from "./rune/quota-display.js"
+import { quotaRefresh } from "./rune/quota-refresh.js"
 import { beginBrowserSignIn } from "./browser-sign-in"
 import { quotaRpc, type QuotaAccount, type QuotaStatus, type ResetWindow } from "./quota-rpc"
 import styles from "./quota-header.css?inline"
 
-function weeklyWindow(account?: QuotaAccount) {
-  return account?.windows.find(window => window.minutes === 10080)
-}
-
-function shortWindow(account: QuotaAccount) {
-  return account.windows.filter(window => window.minutes < 10080)
-    .sort((a, b) => a.minutes - b.minutes)[0]
-}
-
-function windowDuration(minutes: number) {
-  return minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`
-}
-
 function resetLabel(reset: number | null) {
-  if (reset == null) return "Reset time unavailable"
-  const minutes = Math.ceil((reset - Date.now()) / 60_000)
-  if (minutes <= 0) return "Reset time passed · awaiting update"
-  if (minutes < 60) return `Resets in ${minutes}m`
-  const hours = Math.floor(minutes / 60)
-  const duration = hours < 24
-    ? `${hours}h ${minutes % 60}m`
-    : `${Math.floor(hours / 24)}d ${hours % 24}h`
-  return `Resets in ${duration}`
+  const time = resetTime(reset, Date.now())
+  if (time.state === "unknown") return "Reset time unavailable"
+  if (time.state === "passed") return "Reset time passed · awaiting update"
+  return `Resets in ${time.duration}`
 }
 
 function checkedTime(timestamp: number) {
@@ -45,7 +27,7 @@ function checkedTime(timestamp: number) {
 }
 
 function UsageWindow(props: { name: string; window: ResetWindow }) {
-  const remaining = () => props.window.remaining
+  const remaining = () => quotaRemaining(props.window)
   return (
     <div class="codex-usage-window">
       <div class="codex-usage-row">
@@ -90,7 +72,8 @@ export default Plugin.define({
         const [transferBusy, setTransferBusy] = createSignal(false)
         const [switching, setSwitching] = createSignal<string>()
         const [transferStatus, setTransferStatus] = createSignal("")
-        const badge = () => quotaBadge(accounts.find(account => account.active))
+        const [activeAccount, setActiveAccount] = createSignal<QuotaAccount>()
+        const badge = () => quotaBadge(activeAccount())
 
         type RefreshOptions = { activeOnly?: boolean; includeCreditExpiry?: boolean }
         let current: { refresh(force?: boolean, options?: RefreshOptions): Promise<void>; owner: NonNullable<ReturnType<typeof getOwner>> } | undefined
@@ -98,46 +81,33 @@ export default Plugin.define({
           if (!input.active) return
           const { id: sessionID, server } = input.session
           const { client, data } = server
-          let loading: "all" | "active" | undefined
-          let revision = 0
           const scope = { refresh, owner: getOwner()! }
           current = scope
           setAccounts([])
+          setActiveAccount(undefined)
           setStatus("Loading Codex limits…")
+          const quotas = quotaRefresh(input => client.rpc(quotaRpc).status({
+            activeOnly: input.activeOnly, includeCreditExpiry: input.includeCreditExpiry,
+          }) as Promise<QuotaStatus>, snapshot => {
+            setActiveAccount(snapshot.active)
+            if (snapshot.accounts) setAccounts(reconcile(snapshot.accounts))
+            setStatus(snapshot.error ? "Codex limits unavailable" : snapshot.accounts?.length ? "" : "No saved ChatGPT accounts")
+            runs.observed(snapshot.refreshAfterMs)
+          })
           onCleanup(data.on("credential.switched", event => {
             if (event.data.integrationID === "openai") void refresh(true)
           }))
           const runs = watchQuotaRuns(data, () => refresh(false, { activeOnly: true, includeCreditExpiry: false }), id => id === sessionID)
-          onCleanup(runs.dispose)
           void refresh()
           onCleanup(() => {
+            runs.dispose()
+            quotas.dispose()
             current = undefined
             if (popover?.matches(":popover-open")) popover.hidePopover()
           })
 
           async function refresh(force = false, { activeOnly = false, includeCreditExpiry = !!popover?.matches(":popover-open") }: RefreshOptions = {}) {
-            if (current !== scope || (!force && loading && (loading === "all" || activeOnly))) return
-            const request = ++revision
-            loading = activeOnly ? "active" : "all"
-            try {
-              const result = await client.rpc(quotaRpc).status({ activeOnly, includeCreditExpiry }) as QuotaStatus
-              if (current !== scope || request !== revision) return
-              runs.observed(result.refreshAfterMs)
-              if (activeOnly) {
-                const [updated] = result.accounts
-                if (updated) setAccounts(account => account.id === updated.id && account.active,
-                  previous => reconcile(activeSnapshot(previous, updated, includeCreditExpiry))(previous))
-                return
-              }
-              setAccounts(reconcile(result.accounts))
-              setStatus(result.accounts.length ? "" : "No saved ChatGPT accounts")
-            } catch {
-              if (current !== scope || request !== revision || activeOnly) return
-              setAccounts([])
-              setStatus("Codex limits unavailable")
-            } finally {
-              if (request === revision) loading = undefined
-            }
+            if (current === scope) await quotas.refresh({ activeOnly, includeCreditExpiry, force })
           }
         })
 
@@ -209,7 +179,6 @@ export default Plugin.define({
             const [busy, setBusy] = createSignal(false)
             const [error, setError] = createSignal("")
             let dismissed = false
-            let checking = false
             const active = () => !dismissed && current === scope
             onCleanup(() => {
               dismissed = true
@@ -232,36 +201,36 @@ export default Plugin.define({
               } finally { setBusy(false) }
             }
             onMount(() => void connect())
-            async function checkStatus() {
-              const login = attempt()
-              if (!login || checking || !active()) return
-              checking = true
-              try {
-                const status = await login.status()
-                if (!active() || attempt() !== login || status === "pending") return
-                setAttempt(undefined)
-                setCallback("")
-                if (status !== "complete") {
-                  setError("Sign-in did not complete. Try again.")
-                  return
-                }
-                dialog.close()
-                ctx.toast.show({ variant: "success", title: account ? "Account reconnected" : "Account added" })
-                void scope.refresh(true)
-              } catch {
-                if (active()) setError("Could not check sign-in. Close and retry if it has expired.")
-              } finally { checking = false }
+            type Login = Awaited<ReturnType<typeof beginBrowserSignIn>>
+            function finish(login: Login, status: Awaited<ReturnType<Login["status"]>>) {
+              if (!active() || attempt() !== login || status === "pending") return
+              setAttempt(undefined)
+              setCallback("")
+              if (status !== "complete") {
+                setError("Sign-in did not complete. Try again.")
+                return
+              }
+              dialog.close()
+              ctx.toast.show({ variant: "success", title: account ? "Account reconnected" : "Account added" })
+              void scope.refresh(true)
             }
-            pollQuotaSignIn(() => !!attempt(), () => void checkStatus())
+            createEffect(() => {
+              const login = attempt()
+              if (login) onCleanup(login.watch(status => finish(login, status), () => {
+                if (active()) setError("Could not check sign-in. Close and retry if it has expired.")
+              }))
+            })
             async function submit() {
               const login = attempt()
               if (!login?.paste || !callback().trim() || busy()) return
               setBusy(true)
               setError("")
               try {
-                await login.submit(callback())
-                setCallback("")
-                await checkStatus()
+                const { status, redirectRejected } = await login.submit(callback())
+                if (!active() || attempt() !== login) return
+                if (status === "pending" && redirectRejected) setError("Check the full redirect URL and try again.")
+                else setCallback("")
+                finish(login, status)
               } catch {
                 if (active() && attempt() === login) setError("Could not finish sign-in. Check the full redirect URL and try again.")
               } finally { setBusy(false) }
@@ -411,8 +380,7 @@ export default Plugin.define({
               <For each={accounts}>
                 {account => {
                   const id = account.id
-                  const weekly = () => weeklyWindow(account)
-                  const short = () => shortWindow(account)
+                    const windows = () => quotaWindows(account)
                   return (
                     <div class="codex-usage-account">
                       <div class="codex-usage-row">
@@ -452,10 +420,10 @@ export default Plugin.define({
                         <ui.Button size="small" disabled={loginBusy()} onClick={() => void retire({ ...account })}>Verify and replace old sign-in</ui.Button>
                       </Show>
                       <Show when={account.state === "ready"}>
-                         <Show when={short()}>
-                           {window => <UsageWindow name={`${windowDuration(window().minutes)} window`} window={window()} />}
+                          <Show when={windows().short}>
+                            {window => <UsageWindow name={`${windows().name} window`} window={window()} />}
                          </Show>
-                         <Show when={weekly()} fallback={<small>Weekly limit unavailable</small>}>
+                          <Show when={windows().weekly} fallback={<small>Weekly limit unavailable</small>}>
                            {window => <UsageWindow name="Weekly" window={window()} />}
                          </Show>
                          <div class="codex-usage-row codex-usage-credits">

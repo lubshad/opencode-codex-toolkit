@@ -24,6 +24,7 @@ test("one browser credential serves quota, transfers, credit resets and images w
   let redemptions = 0
   let detailReads = 0
   let usageReads = 0
+  let holdUsage: (() => Promise<void>) | undefined
   const expiry = Date.now() + 86_400_000
   const original = globalThis.fetch
   globalThis.fetch = (async (url: string, init: RequestInit) => {
@@ -43,6 +44,9 @@ test("one browser credential serves quota, transfers, credit resets and images w
     }
     if (path.endsWith("/usage")) {
       usageReads++
+      const hold = holdUsage
+      holdUsage = undefined
+      await hold?.()
       return Response.json({ account_id: "workspace", email: "owner@example.test", plan_type: "plus",
       rate_limit: { allowed: true, limit_reached: false, primary_window: { limit_window_seconds: 18000, used_percent: 10 } },
       credits: { has_credits: credits, unlimited: false }, spend_control: { reached: false },
@@ -102,6 +106,19 @@ test("one browser credential serves quota, transfers, credit resets and images w
     assert.equal((await handlers.redeem(redemption)).outcome, "alreadyRedeemed")
     assert.equal(redemptions, 1)
     assert.equal(store.has("credit-expiry/browser"), false)
+    const readStarted = Promise.withResolvers<void>()
+    const resumeRead = Promise.withResolvers<void>()
+    holdUsage = () => { readStarted.resolve(); return resumeRead.promise }
+    const beforeReset = handlers.status({ includeCreditExpiry: true })
+    await readStarted.promise
+    const concurrentReset = handlers.redeem(redemption)
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve))
+      assert.equal(redemptions, 1, "redemption waits for the count and expiry read to finish together")
+    } finally { resumeRead.resolve() }
+    assert.equal((await beforeReset).accounts[0].creditExpiry, expiry)
+    assert.equal((await concurrentReset).outcome, "alreadyRedeemed")
+    assert.equal(store.has("credit-expiry/browser"), false, "the older status read cannot repopulate expiry after redemption")
     const edit = () => generateImage(login, "edit", [{ url: "data:image/png;base64,test" }], new AbortController().signal)
     assert.equal((await edit()).toString(), "test")
     credits = true

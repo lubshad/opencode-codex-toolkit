@@ -4,24 +4,25 @@ import type { Plugin } from "@opencode/plugin/tui"
 import { accountDetails, actions, badge, filterAccounts, pickerQuota } from "./tui-display"
 import { accountActions } from "./tui-actions"
 import type { QuotaAccount } from "./quota-rpc"
-import { activeSnapshot } from "./quota-display"
-import { createStore, reconcile } from "solid-js/store"
+import { quotaRefresh } from "./rune/quota-refresh.js"
 
 const weekly = { minutes: 10080, remaining: 0, reset: null, observed: 0, source: "Codex snapshot" as const }
 const account: QuotaAccount = { id: "one", identity: "original", label: "Work", active: true,
   state: "ready", description: "Team", windows: [weekly], resetCredits: 1 }
 
-test("quota badges choose a known short reading; an unavailable snapshot clears stale details", () => {
+test("quota badges choose a known short reading; an unavailable snapshot clears stale details", async () => {
   const hour = { ...weekly, minutes: 60, remaining: null }
   const five = { ...weekly, minutes: 300, remaining: 40 }
   for (const windows of [[hour, five], [five, hour]]) assert.equal(badge({ ...account, windows }), "Codex · Work · 5h 40%")
-  const [rows, update] = createStore<QuotaAccount[]>([{ ...account, summary: "Old summary", creditExpiry: 99 }])
-  const apply = (next: QuotaAccount) => update(0, prev => reconcile(activeSnapshot(prev, next, false))(prev))
-  apply({ ...account, summary: "Old summary" })
-  assert.equal(rows[0].creditExpiry, 99)
-  apply({ ...account, state: "unavailable", description: "Could not verify usage", identity: "", resetCredits: null })
-  assert.equal(rows[0].summary ?? rows[0].description, "Could not verify usage")
-  assert.equal(rows[0].creditExpiry, undefined)
+  let next: QuotaAccount = { ...account, summary: "Old summary", creditExpiry: 99 }
+  const quotas = quotaRefresh(async () => ({ accounts: [next], codexAvailable: true }), () => {})
+  await quotas.refresh()
+  next = { ...account, summary: "Old summary" }
+  assert.equal((await quotas.refresh({ activeOnly: true })).accounts?.[0].creditExpiry, 99)
+  next = { ...account, state: "unavailable", description: "Could not verify usage", identity: "", resetCredits: null }
+  const row = (await quotas.refresh({ activeOnly: true })).accounts![0]
+  assert.equal(row.summary ?? row.description, "Could not verify usage")
+  assert.equal(row.creditExpiry, undefined)
 })
 
 test("a corrected redirect uses the same terminal attempt; dismissing a pending attempt cancels it", async () => {
