@@ -1,4 +1,5 @@
 dist/
+/rune/workflows.js
 node_modules/
 *.tgz
 

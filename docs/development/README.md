@@ -8,13 +8,15 @@ Install Node.js, npm, and Bun. The [release action](../../.github/actions/packag
 
 ```sh
 npm ci
+npm run build:rune
 bun --conditions=browser test
 npm pack --dry-run
 ```
 
 - `--conditions=browser` selects Solid's reactive browser build, which the sign-in polling test needs.
-- `npm pack --dry-run` runs `prepack` to build all three bundles. Confirm the list also includes the Rune manifest, entrypoint, and both `rune/quota-*.js` modules, which Rune loads directly.
-- For iterative builds without packing, use `npm run build` or `build:server`, `build:gui`, and `build:tui` individually.
+- `npm run build:rune` generates `rune/workflows.js`, which the Rune tests load. Rebuild it after changing the workflow source.
+- `npm pack --dry-run` runs `prepack` to build the package. Confirm the list includes `rune/workflows.js`, the Rune manifest, entrypoint, and both `rune/quota-*.js` modules.
+- For iterative builds without packing, use `npm run build` or run `build:server`, `build:gui`, `build:tui`, and `build:rune` individually as needed.
 
 ## Try a local build in OpenCode
 
