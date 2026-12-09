@@ -75,7 +75,7 @@ export default Plugin.define({
         const [activeAccount, setActiveAccount] = createSignal<QuotaAccount>()
         const badge = () => quotaBadge(activeAccount())
 
-        type RefreshOptions = { activeOnly?: boolean; includeCreditExpiry?: boolean }
+        type RefreshOptions = { includeCreditExpiry?: boolean }
         let current: { refresh(force?: boolean, options?: RefreshOptions): Promise<void>; owner: NonNullable<ReturnType<typeof getOwner>> } | undefined
         createEffect(() => {
           if (!input.active) return
@@ -84,6 +84,8 @@ export default Plugin.define({
           const scope = { refresh, owner: getOwner()! }
           current = scope
           setAccounts([])
+          setPending({})
+          setFeedback({})
           setActiveAccount(undefined)
           setStatus("Loading Codex limits…")
           const quotas = quotaRefresh(input => client.rpc(quotaRpc).status({
@@ -97,7 +99,7 @@ export default Plugin.define({
           onCleanup(data.on("credential.switched", event => {
             if (event.data.integrationID === "openai") void refresh(true)
           }))
-          const runs = watchQuotaRuns(data, () => refresh(false, { activeOnly: true, includeCreditExpiry: false }), id => id === sessionID)
+          const runs = watchQuotaRuns(data, async () => { await quotas.refreshBadge() }, id => id === sessionID)
           void refresh()
           onCleanup(() => {
             runs.dispose()
@@ -106,8 +108,8 @@ export default Plugin.define({
             if (popover?.matches(":popover-open")) popover.hidePopover()
           })
 
-          async function refresh(force = false, { activeOnly = false, includeCreditExpiry = !!popover?.matches(":popover-open") }: RefreshOptions = {}) {
-            if (current === scope) await quotas.refresh({ activeOnly, includeCreditExpiry, force })
+          async function refresh(force = false, { includeCreditExpiry = !!popover?.matches(":popover-open") }: RefreshOptions = {}) {
+            if (current === scope) await quotas.refresh({ includeCreditExpiry, force })
           }
         })
 
@@ -334,8 +336,8 @@ export default Plugin.define({
               [account.id]: "Could not confirm the reset. Check the refreshed limits before retrying.",
             }))
           } finally {
-            await current?.refresh(true)
-            setPending(previous => ({ ...previous, [account.id]: undefined }))
+            await scope.refresh(true)
+            if (current === scope) setPending(previous => ({ ...previous, [account.id]: undefined }))
           }
         }
 

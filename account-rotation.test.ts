@@ -74,7 +74,7 @@ async function setup(quota?: Record<string, ResetWindow[]>, methods: Record<stri
 }
 
 for (const transport of ["HTTP", "WebSocket"]) {
-  test(`a late ${transport} cap records the original cooldown and preserves a newer selection`, async () => {
+  test(`a late ${transport} cap records the original cooldown and retries on the eligible newer selection`, async () => {
     const { hooks, request, storage, select } = await setup({ second: [], third: [] })
     const original = await request()
     const cap = { type: "error", error: { code: "usage_limit_reached", resets_in_seconds: 120 } }
@@ -83,7 +83,7 @@ for (const transport of ["HTTP", "WebSocket"]) {
       const response = Response.json(cap, { status: 429 })
       const event = { ...original, response }
       await hooks["http.response"](event)
-      assert.equal(event.response, response)
+      assert.equal(event.response.status, 503)
     } else {
       const { request: req, ...scope } = original
       await hooks["experimental.ws.handshake"]({ ...scope, url: req.url.replace("https:", "wss:"), headers: Object.fromEntries(req.headers) })
@@ -91,13 +91,25 @@ for (const transport of ["HTTP", "WebSocket"]) {
       const frame = JSON.stringify(cap)
       const event = { ...scope, frame }
       await hooks["experimental.ws.receive"](event)
-      assert.equal(event.frame, frame)
+      assert.equal(JSON.parse(event.frame).status, 503)
     }
     assert.deepEqual([...storage.keys()], ["quota/first"])
     assert.equal(storage.get("quota/first").known, true)
     assert.equal((await request()).request.headers.get("authorization"), "Bearer third")
   })
 }
+
+test("a late cap leaves an incompatible newer selection alone", async () => {
+  const { hooks, request, select, storage } = await setup({ second: [], third: [] }, { third: "chatgpt-token-sharing" })
+  const original = await request()
+  select("third")
+  const response = Response.json({ error: { code: "usage_limit_reached" } }, { status: 429 })
+  const event = { ...original, response }
+  await hooks["http.response"](event)
+  assert.equal(event.response, response)
+  assert.deepEqual([...storage.keys()], ["quota/first"])
+  assert.equal((await request()).request.url, "https://api.openai.com/v1/responses")
+})
 
 test("rebuilds the browser request for the next workspace", async () => {
   const { fail, request, hooks } = await setup()
@@ -140,6 +152,32 @@ test("rotates on an early legacy WebSocket cap but ignores errors after tool wor
   await hooks["experimental.ws.handshake"](handshake)
   await receive({ type: "response.created" })
   assert.equal((await receive(cap)).status, 503)
+  assert.equal((await request()).request.headers.get("authorization"), "Bearer second")
+})
+
+test("both in-flight WebSocket requests retry when one rotates the capped account", async () => {
+  const { hooks, request } = await setup()
+  const { request: original, ...scope } = await request()
+  const url = original.url.replace("https:", "wss:")
+  const headers = Object.fromEntries(original.headers)
+  const other = { ...scope, sessionID: "other-session" }
+  await hooks["experimental.ws.handshake"]({ ...scope, url, headers })
+  await hooks["experimental.ws.handshake"]({ ...other, url, headers })
+
+  const frame = JSON.stringify({ type: "error", error: {
+    code: "usage_limit_reached", message: "The usage limit has been reached",
+  } })
+  const failures = [{ ...scope, frame }, { ...other, frame }]
+  await Promise.all(failures.map(event => hooks["experimental.ws.receive"](event)))
+
+  for (const failure of failures) {
+    const { error } = JSON.parse(failure.frame)
+    const retry: SessionHooks["retry"] = { ...failure, attempt: 2,
+      error: { type: "provider.internal", message: error.message, response: { body: failure.frame } },
+      decision: { retry: false } }
+    await hooks.retry(retry)
+    assert.deepEqual(retry.decision, { retry: true, delay: 0 }, `retry ${failure.sessionID} on the new account`)
+  }
   assert.equal((await request()).request.headers.get("authorization"), "Bearer second")
 })
 

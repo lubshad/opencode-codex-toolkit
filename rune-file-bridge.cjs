@@ -1,10 +1,8 @@
 // Runs in a supervised local Node process. Only the selected path is passed as an
 // argument; backup contents travel through the pipe, never argv or a shell.
-const { open, rename, unlink } = require("node:fs/promises")
-const { randomUUID } = require("node:crypto")
 const { execFileSync } = require("node:child_process")
-const { dirname, join } = require("node:path")
-const limit = 192 * 1024
+const { backupExists, readBackup, saveBackup } = require("./private-backup.ts")
+const { transferLimit } = require("./account-transfer.ts")
 
 function chooseDestination() {
   let program, args
@@ -31,41 +29,18 @@ function chooseDestination() {
 async function main() {
   const [action, path] = process.argv.slice(1)
   if (action === "pick") return chooseDestination()
-  if (action === "read") {
-    const file = await open(path, "r")
-    try {
-      const stat = await file.stat()
-      if (!stat.isFile() || stat.size > limit) throw Error()
-      const bytes = Buffer.alloc(limit + 1)
-      const { bytesRead } = await file.read(bytes, 0, bytes.length, 0)
-      if (bytesRead !== stat.size) throw Error()
-      return bytes.toString("utf8", 0, bytesRead)
-    } finally { await file.close() }
-  }
+  if (action === "read") return readBackup(path)
+  if (action === "check") return await backupExists(path) ? "exists" : "available"
   if (action !== "write" && action !== "replace") throw Error()
+  // Drain stdin even on a collision so Rune can finish writing the pipe.
   const chunks = []
   let length = 0
   for await (const chunk of process.stdin) {
     length += chunk.length
-    if (length > limit) throw Error()
+    if (length > transferLimit) throw Error()
     chunks.push(chunk)
   }
-  if (!length) throw Error()
-  const destination = action === "write" ? path : join(dirname(path), "." + randomUUID() + ".tmp")
-  let file
-  try { file = await open(destination, "wx", 0o600) }
-  catch (error) {
-    if (action === "write" && error.code === "EEXIST") return "exists"
-    throw error
-  }
-  try {
-    try { await file.writeFile(Buffer.concat(chunks)) } finally { await file.close() }
-    if (action === "replace") await rename(destination, path)
-  } catch (error) {
-    await unlink(destination)
-    throw error
-  }
-  return "saved"
+  return saveBackup(path, action === "write" ? "new" : "replace", async () => Buffer.concat(chunks, length))
 }
 
 main().then(output => process.stdout.write(output)).catch(() => { process.exitCode = 1 })

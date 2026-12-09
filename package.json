@@ -1,6 +1,6 @@
 {
   "name": "opencode-codex-toolkit",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "description": "OpenCode V2 plugin for ChatGPT Codex quota, account switching and transfer, subscription-cap retries, and image generation.",
   "homepage": "https://github.com/lubshad/opencode-codex-toolkit#readme",
   "keywords": [
@@ -22,6 +22,9 @@
     "./gui-experimental": "./dist/gui-experimental.cjs",
     "./tui": "./dist/tui.js"
   },
+  "bin": {
+    "opencode-codex-toolkit": "./bin/codex-toolkit.js"
+  },
   "files": [
     "dist/index.js",
     "dist/gui-experimental.cjs",
@@ -41,7 +44,7 @@
     "build:tui": "vite build --config vite.tui.config.ts",
     "build": "npm run build:server && npm run build:gui && npm run build:tui && npm run build:rune",
     "prepack": "npm run build",
-    "build:rune": "bun build rune-workflows.ts --target=browser --format=cjs --outfile rune/workflows.js"
+    "build:rune": "bun build rune-file-bridge.cjs --target=node --format=cjs --minify --outfile dist/rune-file-bridge.cjs && bun build rune-workflows.ts --target=browser --format=cjs --outfile rune/workflows.js"
   },
   "dependencies": {
     "@opencode/plugin": "^2.4.3"

@@ -27,7 +27,15 @@ In any of these interfaces, choose **Add account** if you need a compatible sign
 
 ## OpenCode Rune
 
-Rune does not load Electron's `./gui-experimental` entry. Keep the toolkit in the connected server's `opencode.json(c)`, then copy the contents of `rune/` from this checkout or a package that includes it into `<Rune data>/plugins/opencode-codex-toolkit/`. `plugin.toml` and `init.js` should be directly inside that directory.
+Keep the toolkit in the connected server's `opencode.json(c)`. Then, on the computer running Rune, install the native companion with:
+
+```sh
+npx opencode-codex-toolkit install-rune
+```
+
+The installer uses Node.js and puts the companion in `<Rune data>/plugins/opencode-codex-toolkit/`. For a Rune build or profile with a different data directory, append `--data-dir "/path/to/Rune data"`. Running the command again leaves an identical install in place. To replace a different existing copy, move it out of Rune's plugins directory first.
+
+For manual installation, copy the contents of `rune/` into that same destination, with `plugin.toml` and `init.js` directly inside it.
 
 | OS | Default Rune data directory |
 | --- | --- |
@@ -142,4 +150,4 @@ Without `path`, the output is saved under `~/.local/share/opencode/disk-tmp/open
 | `./gui-experimental` | `dist/gui-experimental.cjs` (CommonJS) | OpenCode Desktop (Electron): session header, account controls, and native import/export dialogs. |
 | `./tui` | `dist/tui.js` (ESM) | OpenCode terminal: prompt footer, `/codex` picker, and keyboard account actions. |
 
-This package is loaded by OpenCode, not run as a standalone CLI or imported as a general-purpose SDK. The npm tarball includes all three bundles, the separately loaded Rune companion under `rune/`, the manifest, and this README. For local builds, tests, and release checks, see the [developer README](https://github.com/lubshad/opencode-codex-toolkit/blob/main/docs/development/README.md).
+The toolkit runs inside OpenCode. Its only standalone command installs the Rune companion. The npm tarball includes the OpenCode bundles, the Rune companion and installer, and this README. For local builds, tests, and release checks, see the [developer README](https://github.com/lubshad/opencode-codex-toolkit/blob/main/docs/development/README.md).

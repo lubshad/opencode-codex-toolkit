@@ -73,7 +73,11 @@ function quotaRefresh(request, publish) {
     }
   }
 
-  return { refresh, dispose() { disposed = true } }
+  return {
+    refresh,
+    refreshBadge: (force = false) => refresh({ activeOnly: true, force }),
+    dispose() { disposed = true },
+  }
 }
 
 /**

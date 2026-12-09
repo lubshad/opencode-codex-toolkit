@@ -203,10 +203,16 @@ module.exports = function accountActions(ctx, { current, rpc, refresh, changed }
       if (account) {
         const path = await file("pick")
         if (!path || !current(target)) return
+        const confirmReplace = () => Dialog.ConfirmAsync({
+          title: "Replace existing backup?", body: path, confirmLabel: "Replace", destructive: true,
+        })
+        const exists = await file("check", path) === "exists"
+        if (!current(target)) return
+        if (exists && (!await confirmReplace() || !current(target))) return
         const { bundle } = await rpc(target, "exportAccount", { id: account.id })
         if (!current(target)) return
-        if (await file("write", path, bundle) === "exists") {
-          if (!await Dialog.ConfirmAsync({ title: "Replace existing backup?", body: path, confirmLabel: "Replace", destructive: true }) || !current(target)) return
+        if (await file(exists ? "replace" : "write", path, bundle) === "exists") {
+          if (!current(target) || !await confirmReplace() || !current(target)) return
           await file("replace", path, bundle)
         }
         return "Account exported."
