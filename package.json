@@ -22,6 +22,9 @@
     "./gui-experimental": "./dist/gui-experimental.cjs",
     "./tui": "./dist/tui.js"
   },
+  "bin": {
+    "opencode-codex-toolkit": "./bin/codex-toolkit.js"
+  },
   "files": [
     "dist/index.js",
     "dist/gui-experimental.cjs",
