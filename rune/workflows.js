@@ -1,76 +1,5 @@
-// rune-file-bridge.cjs
-var rune_file_bridge_default = `// Runs in a supervised local Node process. Only the selected path is passed as an
-// argument; backup contents travel through the pipe, never argv or a shell.
-const { open, rename, unlink } = require("node:fs/promises")
-const { randomUUID } = require("node:crypto")
-const { execFileSync } = require("node:child_process")
-const { dirname, join } = require("node:path")
-const limit = 192 * 1024
-
-function chooseDestination() {
-  let program, args
-  switch (process.platform) {
-    case "darwin":
-      program = "/usr/bin/osascript"
-      args = ["-e", 'try\\nreturn POSIX path of (choose file name with prompt "Export account" default name "openai-account.json")\\non error number -128\\nreturn ""\\nend try']
-      break
-    case "win32":
-      program = "powershell.exe"
-      args = ["-NoProfile", "-STA", "-Command", 'Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.SaveFileDialog; $d.Filter="Account JSON|*.json"; $d.FileName="openai-account.json"; if($d.ShowDialog() -eq "OK"){[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); [Console]::Write($d.FileName)}']
-      break
-    default:
-      program = "zenity"
-      args = ["--file-selection", "--save", "--title=Export account", "--filename=openai-account.json"]
-  }
-  try { return execFileSync(program, args, { encoding: "utf8" }).replace(/\\r?\\n$/, "") }
-  catch (error) {
-    if (program === "zenity" && error.status === 1) return ""
-    throw error
-  }
-}
-
-async function main() {
-  const [action, path] = process.argv.slice(1)
-  if (action === "pick") return chooseDestination()
-  if (action === "read") {
-    const file = await open(path, "r")
-    try {
-      const stat = await file.stat()
-      if (!stat.isFile() || stat.size > limit) throw Error()
-      const bytes = Buffer.alloc(limit + 1)
-      const { bytesRead } = await file.read(bytes, 0, bytes.length, 0)
-      if (bytesRead !== stat.size) throw Error()
-      return bytes.toString("utf8", 0, bytesRead)
-    } finally { await file.close() }
-  }
-  if (action !== "write" && action !== "replace") throw Error()
-  const chunks = []
-  let length = 0
-  for await (const chunk of process.stdin) {
-    length += chunk.length
-    if (length > limit) throw Error()
-    chunks.push(chunk)
-  }
-  if (!length) throw Error()
-  const destination = action === "write" ? path : join(dirname(path), "." + randomUUID() + ".tmp")
-  let file
-  try { file = await open(destination, "wx", 0o600) }
-  catch (error) {
-    if (action === "write" && error.code === "EEXIST") return "exists"
-    throw error
-  }
-  try {
-    try { await file.writeFile(Buffer.concat(chunks)) } finally { await file.close() }
-    if (action === "replace") await rename(destination, path)
-  } catch (error) {
-    await unlink(destination)
-    throw error
-  }
-  return "saved"
-}
-
-main().then(output => process.stdout.write(output)).catch(() => { process.exitCode = 1 })
-`;
+// dist/rune-file-bridge.cjs
+var rune_file_bridge_default = 'var w=(e,t,r)=>()=>{if(e)try{t=e(e=0)}catch(n){r=[n]}if(r)throw r[0];return t};var s=196608;var f=()=>{};async function m(e){let t=await a.open(e,"r");try{let r=await t.stat();if(!r.isFile()||r.size>s)throw l();let n=Buffer.alloc(s+1),{bytesRead:o}=await t.read(n,0,n.length,0);if(o!==r.size)throw l();return n.toString("utf8",0,o)}finally{await t.close()}}async function g(e){return a.lstat(e).then(()=>!0,(t)=>{if(t.code==="ENOENT")return!1;throw t})}async function b(e,t,r,n){n?.throwIfAborted();let o=t==="new"?e:c.join(c.dirname(e),`.${h.randomUUID()}.tmp`),u=await a.open(o,"wx",384).catch((i)=>{if(t==="new"&&i.code==="EEXIST")return;throw p()});if(!u)return"exists";try{try{let i=await r(),d=Buffer.byteLength(i);if(!d||d>s)throw l();await u.writeFile(i,{signal:n}).catch(()=>{throw p()})}finally{await u.close()}if(n?.throwIfAborted(),t==="replace")await a.rename(o,e).catch(()=>{throw p()});return"saved"}catch(i){throw await a.rm(o,{force:!0}).catch(()=>{}),i}}var h,a,c,l=()=>Error("Invalid account backup."),p=()=>Error("Could not save the backup. Choose a new file in a writable folder.");var y=w(()=>{f();h=require("node:crypto"),a=require("node:fs/promises"),c=require("node:path")});var{execFileSync:k}=require("node:child_process");y();f();function E(){let e,t;switch(process.platform){case"darwin":e="/usr/bin/osascript",t=["-e",`try\nreturn POSIX path of (choose file name with prompt "Export account" default name "openai-account.json")\non error number -128\nreturn ""\nend try`];break;case"win32":e="powershell.exe",t=["-NoProfile","-STA","-Command",\'Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.SaveFileDialog; $d.Filter="Account JSON|*.json"; $d.FileName="openai-account.json"; if($d.ShowDialog() -eq "OK"){[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); [Console]::Write($d.FileName)}\'];break;default:e="zenity",t=["--file-selection","--save","--title=Export account","--filename=openai-account.json"]}try{return k(e,t,{encoding:"utf8"}).replace(/\\r?\\n$/,"")}catch(r){if(e==="zenity"&&r.status===1)return"";throw r}}async function v(){let[e,t]=process.argv.slice(1);if(e==="pick")return E();if(e==="read")return m(t);if(e==="check")return await g(t)?"exists":"available";if(e!=="write"&&e!=="replace")throw Error();let r=[],n=0;for await(let o of process.stdin){if(n+=o.length,n>s)throw Error();r.push(o)}return b(t,e==="write"?"new":"replace",async()=>Buffer.concat(r,n))}v().then((e)=>process.stdout.write(e)).catch(()=>{process.exitCode=1});\n';
 
 // chatgpt-method.ts
 function chatGPTMethod(value) {
@@ -245,5 +174,24 @@ async function beginBrowserSignIn(oauth, label, signal) {
   };
 }
 
+// reset-credit.ts
+function resetCreditAttempts(scopes, createKey) {
+  return async (scope, { id, identity }, send) => {
+    let keys = scopes.get(scope);
+    if (!keys)
+      scopes.set(scope, keys = new Map);
+    const subject = JSON.stringify([id, identity]);
+    const idempotencyKey = keys.get(subject) ?? createKey();
+    keys.set(subject, idempotencyKey);
+    const { outcome } = await send({ id, identity, idempotencyKey });
+    if (outcome !== "reset" && outcome !== "nothingToReset" && outcome !== "noCredit" && outcome !== "alreadyRedeemed") {
+      throw new Error("Unknown reset outcome");
+    }
+    if (keys.get(subject) === idempotencyKey)
+      keys.delete(subject);
+    return outcome;
+  };
+}
+
 // rune-workflows.ts
-module.exports = { fileBridge: rune_file_bridge_default, importAccount, replaceAccount, beginBrowserSignIn };
+module.exports = { fileBridge: rune_file_bridge_default, importAccount, replaceAccount, beginBrowserSignIn, resetCreditAttempts };

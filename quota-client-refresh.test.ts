@@ -18,9 +18,9 @@ test("a late full reply cannot return an older selection to the account picker",
   }, snapshot => published.push(snapshot.active?.id))
 
   const opening = client.refresh({ includeCreditExpiry: true })
-  await client.refresh({ activeOnly: true }) // Normal polling does not overtake the full read.
+  await client.refreshBadge() // Normal polling does not overtake the full read.
   assert.deepEqual(requests, [false])
-  await client.refresh({ activeOnly: true, force: true }) // Account switch promotes a new full read.
+  await client.refreshBadge(true) // Account switch promotes a new full read.
   old.resolve(status("old"))
   assert.equal((await opening).accounts?.[0].id, "new")
   assert.deepEqual(requests, [false, false])
@@ -33,7 +33,7 @@ test("a background failure preserves the last good account reading", async () =>
     return status("work")
   }, () => {})
   await client.refresh()
-  const snapshot = await client.refresh({ activeOnly: true })
+  const snapshot = await client.refreshBadge()
   assert.equal(snapshot.active?.id, "work")
   assert.equal(snapshot.error, false)
 })

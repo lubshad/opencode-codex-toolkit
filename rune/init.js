@@ -2,6 +2,7 @@ const plugin = require("@opencode/plugin")
 const ui = require("@opencode/ui")
 const { quotaBadge, quotaWindows, remaining, resetTime } = require("./quota-display")
 const { quotaRefresh, quotaPolling } = require("./quota-refresh")
+const { resetCreditAttempts } = require("./workflows")
 
 const rpcID = "opencode-codex-toolkit.quota"
 const title = "Codex Usage"
@@ -39,7 +40,7 @@ function usageWindow(name, window, i18n, now) {
 module.exports = plugin.defineWindow(ctx => {
   const { Sessions, Server, Popover, Menu, Dialog, Layout, System, I18n, Toast } = ctx.services
   const changed = ctx.CreateSignal()
-  const retryKeys = new Map()
+  const redeemCredit = resetCreditAttempts(new Map(), () => System.RandomId())
   let scope
   let disposed = false
 
@@ -57,7 +58,8 @@ module.exports = plugin.defineWindow(ctx => {
 
   async function refresh(target, full = Popover.IsOpen("usage"), force = false) {
     if (!target || !current(target) || !Server.IsLive()) return
-    await target.quotas.refresh({ activeOnly: !full, includeCreditExpiry: full, force })
+    if (full) await target.quotas.refresh({ includeCreditExpiry: true, force })
+    else await target.quotas.refreshBadge(force)
   }
 
   const { connect, replace, transfer, close } = require("./accounts")(ctx, { current, rpc, refresh, changed })
@@ -77,7 +79,7 @@ module.exports = plugin.defineWindow(ctx => {
     changed.Fire()
     const target = scope
     if (!target) return
-    target.runs = quotaPolling(() => refresh(target), {
+    target.runs = quotaPolling(() => refresh(target, false), {
       now: () => System.Now(), schedule: (fn, ms) => task.delay(ms / 1000, fn), cancel: timer => task.cancel(timer),
     })
     target.quotas = quotaRefresh(({ activeOnly, includeCreditExpiry }) =>
@@ -142,12 +144,7 @@ module.exports = plugin.defineWindow(ctx => {
         })
         if (current(target) && !Dialog.AnyOpen()) showPopover()
         if (!confirmed || !current(target) || !Server.CanWrite()) return
-        const key = JSON.stringify([target.serverId, account.id, account.identity])
-        const idempotencyKey = retryKeys.get(key) ?? System.RandomId()
-        retryKeys.set(key, idempotencyKey)
-        const { outcome } = await rpc(target, "redeem", { id: account.id, identity: account.identity, idempotencyKey })
-        if (!Object.hasOwn(outcomes, outcome)) throw new Error("Unknown reset outcome")
-        retryKeys.delete(key)
+        const outcome = await redeemCredit(target.serverId, account, request => rpc(target, "redeem", request))
         if (current(target)) Toast.Info(outcomes[outcome])
       } else {
         await rpc(target, "switchAccount", { id: account.id })

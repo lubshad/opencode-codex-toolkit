@@ -114,7 +114,7 @@ export default Plugin.define({
       if (snapshot.error || !snapshot.accounts) throw new Error("Codex usage unavailable")
       return [...snapshot.accounts].sort((a, b) => Number(b.active) - Number(a.active))
     }
-    const refresh = async (force = false) => { await quotas.refresh({ activeOnly: true, force }).catch(() => {}) }
+    const refresh = async (force = false) => { await quotas.refreshBadge(force).catch(() => {}) }
     const runs = watchQuotaRuns(ctx.data, () => refresh())
     const stopFooter = ctx.ui.slot({ append: "prompt.footer.status",
       render: () => <text fg={ctx.theme.text.base}>{badge(active())}</text> })

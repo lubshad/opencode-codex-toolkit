@@ -162,9 +162,32 @@ test("Rune confirms credit redemption and reuses the key when a reply is lost", 
   expect(redemptions[1][2]).toEqual(redemptions[0][2])
 })
 
+test("a reset completing after navigation does not refresh the new server", async () => {
+  const reset = Promise.withResolvers<unknown>()
+  const started = Promise.withResolvers<void>()
+  const rune = mount((_id, method) => {
+    if (method !== "redeem") return ok({ accounts: [account("Work", true)] })
+    started.resolve()
+    return reset.promise
+  })
+  await rune.trigger()
+  rune.confirm(async () => true)
+  const redemption = rune.nodes().find(node => node.text === "Use a reset credit")!.onPress!()
+  await started.promise
+  rune.route({ id: "session-b", serverId: "server-b", directory: "/b" })
+  await rune.jobs.at(-1)
+  const calls = rune.calls.length
+  reset.resolve(ok({ outcome: "reset" }))
+  await redemption
+  expect(rune.calls).toHaveLength(calls)
+  expect(rune.calls.find(([, method]) => method === "redeem")?.[3].server).toBe("server-a")
+})
+
 test("Rune cancels an active quota poll after the routed OpenAI run finishes", async () => {
   const rune = mount(() => ok({ accounts: [account("Work", true)], refreshAfterMs: 5000 }))
   await rune.jobs[0]
+  await rune.trigger()
+  expect(rune.calls[1][2]).toEqual({ activeOnly: false, includeCreditExpiry: true })
   rune.emit("session.step.started", {
     serverId: "server-a", data: { sessionID: "session-a", model: { providerID: "openai" } },
   })
@@ -173,8 +196,8 @@ test("Rune cancels an active quota poll after the routed OpenAI run finishes", a
     serverId: "server-a", data: { data: { sessionID: "session-a" } },
   })
   expect(rune.timers.size).toBe(0)
-  expect(rune.calls).toHaveLength(2)
-  expect(rune.calls[1][2]).toEqual({ activeOnly: true, includeCreditExpiry: false })
+  expect(rune.calls).toHaveLength(3)
+  expect(rune.calls[2][2]).toEqual({ activeOnly: true, includeCreditExpiry: false })
 })
 
 test("Add account starts the routed browser method, retries a redirect and refreshes after success", async () => {

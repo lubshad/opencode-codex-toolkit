@@ -25,6 +25,12 @@ function usageCap(payload: any) {
   return { reset }
 }
 
+function startupFrame(data: string): "startup" | ReturnType<typeof usageCap> {
+  const payload = parse(data)
+  if (startupFrames.has(payload?.type)) return "startup"
+  if (payload?.type === "error" || payload?.type === "response.failed") return usageCap(payload)
+}
+
 // Inspect only the startup frames. After any output or tool work, replaying a
 // request could duplicate it. The untouched branch streams through normally.
 async function earlyCap(response: Response) {
@@ -48,9 +54,8 @@ async function earlyCap(response: Response) {
         const data = frame.split(/\r\n|\r|\n/).filter(line => line.startsWith("data:"))
           .map(line => line.slice(5).trimStart()).join("\n")
         if (!data) continue
-        const payload = parse(data)
-        if (payload?.type === "error" || payload?.type === "response.failed") return usageCap(payload)
-        if (!startupFrames.has(payload?.type)) return
+        const result = startupFrame(data)
+        if (result !== "startup") return result
       }
     }
   } finally {
@@ -81,12 +86,12 @@ export async function setupAccountRotation(
   async function rotate(id: string, reset: number | undefined) {
     const now = Date.now()
     await readings.recordCap(id, now, reset)
-    // A late cap still belongs to the original account, not the new selection.
-    const stillSelected = async () => {
+    const activeID = async () => {
       const active = await ctx.integration.connection.active("openai")
-      return active?.type === "credential" && active.method === "oauth" && active.id === id
+      if (active?.type === "credential" && active.method === "oauth") return active.id
     }
-    if (!await stillSelected()) return
+    const selected = await activeID()
+    if (!selected) return
     const result = await ctx.integration.get({ integrationID: "openai" })
     let earliest = Infinity
     type Account = Extract<typeof result.data.connections[number], { type: "credential" }>
@@ -98,6 +103,7 @@ export async function setupAccountRotation(
         if (cooldown?.known) earliest = Math.min(earliest, cooldown.until)
         continue
       }
+      if (selected !== id && account.id !== selected) continue
       const { cooldown, windows } = await readings.rotation(account.id, now)
       if (cooldown) {
         if (cooldown.known) earliest = Math.min(earliest, cooldown.until)
@@ -116,11 +122,15 @@ export async function setupAccountRotation(
     for (const { account } of candidates) {
       const credential = await ctx.integration.connection.resolve(account).catch(() => undefined)
       if (credential?.type !== "oauth" || credential.methodID !== legacyMethod) continue
-      // Reading quotas and resolving candidates may have outlived a manual switch.
-      if (!await stillSelected()) return
+      const active = await activeID()
+      // Another request may have rotated while this one was in flight. Use
+      // the eligible account already selected without changing it again.
+      if (active === account.id) return { switched: true } as const
+      if (active !== id || selected !== id) return
       await ctx.credential.activate({ credentialID: account.id })
       return { switched: true } as const
     }
+    if (selected !== id || await activeID() !== id) return
     return { switched: false, earliest } as const
   }
 
@@ -141,10 +151,14 @@ export async function setupAccountRotation(
     if (id) requests.set(request, id)
   }, provider)
 
-  function selectNext(id: string, reset: number | undefined) {
+  async function recover(id: string, reset: number | undefined) {
     const pending = switching.then(() => rotate(id, reset))
     switching = pending.then(() => {}, () => {})
-    return pending
+    const next = await pending
+    if (!next) return
+    return next.switched
+      ? { status: 503, code: "server_error", message: switched }
+      : { status: 400, code: "invalid_request_error", message: exhausted(next.earliest) }
   }
 
   function exhausted(earliest: number) {
@@ -166,18 +180,14 @@ export async function setupAccountRotation(
   await ctx.session.hook("experimental.ws.receive", async event => {
     const id = sockets.get(event.sessionID)
     if (!id) return
-    const payload = parse(event.frame)
-    if (startupFrames.has(payload?.type)) return
+    const cap = startupFrame(event.frame)
+    if (cap === "startup") return
     sockets.delete(event.sessionID)
-    if (payload?.type !== "error" && payload?.type !== "response.failed") return
-    const cap = usageCap(payload)
     if (!cap) return
-    const next = await selectNext(id, cap.reset)
+    const next = await recover(id, cap.reset)
     if (!next) return
-    event.frame = JSON.stringify({ type: "error", status: next.switched ? 503 : 400, error: {
-      type: next.switched ? "server_error" : "invalid_request_error",
-      code: next.switched ? "server_error" : "invalid_request_error",
-      message: next.switched ? switched : exhausted(next.earliest),
+    event.frame = JSON.stringify({ type: "error", status: next.status, error: {
+      type: next.code, code: next.code, message: next.message,
     } })
   }, provider)
 
@@ -195,11 +205,9 @@ export async function setupAccountRotation(
     const retryAfter = response.headers.get("retry-after") ?? ""
     const until = /^\d+$/.test(retryAfter) ? Date.now() + Number(retryAfter) * 1000 : Date.parse(retryAfter)
     const reset = cap.reset ?? (until > Date.now() && until <= 8.64e15 ? until : undefined)
-    const next = await selectNext(id, reset)
+    const next = await recover(id, reset)
     if (!next) return
     void response.body?.cancel().catch(() => {})
-    event.response = next.switched
-      ? Response.json({ error: { message: switched, type: "server_error" } }, { status: 503 })
-      : Response.json({ error: { message: exhausted(next.earliest), type: "invalid_request_error" } }, { status: 400 })
+    event.response = Response.json({ error: { message: next.message, type: next.code } }, { status: next.status })
   }, provider)
 }
