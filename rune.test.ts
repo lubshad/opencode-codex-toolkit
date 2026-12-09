@@ -32,11 +32,12 @@ function mount(reply: (...call: Call) => unknown, request = async (...args: any[
   const module = { exports: (_ctx: unknown) => {} }
   const task = {
     spawn(fn: () => Promise<unknown>) { jobs.push(fn()) },
+    defer(fn: () => void) { fn() },
     delay(_seconds: number, fn: () => Promise<void>) { timers.add(fn); return fn },
     cancel(fn: () => Promise<void>) { timers.delete(fn) },
   }
   const ui = {
-    button: (props: Node) => props, field: (props: Node) => props,
+    icon: () => ({}), iconButton: (props: Node) => props, button: (props: Node) => props, field: (props: Node) => props,
     text: (text: string) => ({ text }), col: container, row: container, box: container, divider: () => ({}),
   }
   function load(name: string): unknown {
@@ -54,6 +55,7 @@ function mount(reply: (...call: Call) => unknown, request = async (...args: any[
   let text = ""
   module.exports({
     services: {
+      Servers: { Endpoint: () => ({ sameMachine: true }) },
       Sessions: { Routed: () => session, RoutedChanged: signal("route") },
       Server: {
         IsLive: () => true, CanWrite: () => true, Connected: signal("connected"), OnEvent: signal,
@@ -77,7 +79,7 @@ function mount(reply: (...call: Call) => unknown, request = async (...args: any[
       I18n: { Locale: () => ({ id: "en" }) },
     },
     CreateSignal: () => ({ Fire() {}, Version: () => 1 }),
-    CreateEditor: () => ({ Text: () => text, SetText: (value: string) => { text = value }, Version: () => 1 }),
+    CreateEditor: () => ({ Focus() {}, Text: () => text, SetText: (value: string) => { text = value }, Version: () => 1 }),
     AddDialog(spec: typeof dialog) { dialog = spec },
     AddSlot: (spec: typeof slot) => { slot = spec },
     AddPopover: (spec: typeof panel) => { panel = spec },
@@ -193,12 +195,12 @@ test("Add account starts the routed browser method, retries a redirect and refre
     { server: "server-a", directory: "/a", timeout: 30 }])
   const press = (label: string) => rune.dialog()!.find(node => node.text === label)!.onPress!()
   await press("Open browser")
-  await press("Signing in from another device?")
+  await rune.dialog()!.find(node => node.key === "codex-redirect-toggle")!.onPress!()
   rune.input("bad")
-  await press("Submit redirect URL")
+  await press("Continue")
   expect(rune.dialog()!.map(node => node.text)).toContain("Check the full redirect URL and try again.")
   rune.input("redirect")
-  await press("Submit redirect URL")
+  await press("Continue")
   expect(rune.dialog()).toBeUndefined()
   expect(requests.at(-1)?.[1]).toEndWith("/a%2Fb")
   expect(rune.calls.at(-1)?.[2]).toEqual({ activeOnly: false, includeCreditExpiry: true })

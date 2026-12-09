@@ -72,7 +72,8 @@ module.exports = function accountActions(ctx, { current, rpc, refresh, changed }
   async function connect(target, account) {
     if (!current(target) || !Server.CanWrite() || target.pending || login) return
     Popover.Close()
-    const state = { target, account, editor: ctx.CreateEditor("") }
+    const endpoint = Servers.Endpoint(target.serverId)
+    const state = { target, account, editor: ctx.CreateEditor(""), expanded: endpoint?.sameMachine === false }
     login = state
     Dialog.Open("connect")
     try {
@@ -92,38 +93,62 @@ module.exports = function accountActions(ctx, { current, rpc, refresh, changed }
   }
 
   async function submit(state) {
-    if (state !== login || state.busy || !state.editor.Text().trim()) return
+    if (state !== login || state.busy || state.accepted || !state.expanded || !state.editor.Text().trim()) return
     state.busy = true
     state.error = ""
     changed.Fire()
     try {
       const result = await state.attempt.submit(state.editor.Text())
       if (result.redirectRejected) state.error = "Check the full redirect URL and try again."
-      else state.editor.SetText("")
+      else { state.editor.SetText(""); state.accepted = true }
       await finish(state, result.status)
     } catch { state.error = "Could not submit the redirect URL. Try again." }
     finally { state.busy = false; changed.Fire() }
   }
 
-  ctx.AddDialog({ id: "connect", title: "Connect › OpenAI", onDismiss: dismiss, render(view) {
+  ctx.AddDialog({ id: "connect", title: "Connect › OpenAI", size: "tall", radius: 12, onDismiss: dismiss, render(view) {
     const s = login
     if (!s) return null
     return view.Memo("codex-connect", changed.Version() + ":" + s.editor.Version(), () => {
-      const button = (text, onPress, disabled = false) => ui.button({ text, onPress, disabled })
-      const nodes = [ui.text("Connect › OpenAI", { weight: "semibold" }),
-        ui.text("Your browser opens so you can sign in to OpenAI. Come back here when you are done.", { wrap: true })]
+      const nodes = [ui.row({ w: "full", align: "center", justify: "between" }, [
+        ui.row({ align: "center", gap: 6 }, [
+          ui.text("Connect", { color: "text-weak" }), ui.icon("chevron-right", { size: 14 }),
+          ui.icon("openai", { size: 16 }), ui.text("OpenAI", { weight: "medium" }),
+        ]),
+        ui.iconButton({ icon: "close", label: "Close", size: "small", onPress: close }),
+      ]), ui.text("Your browser opens so you can sign in to OpenAI. Come back here when you are done.",
+        { color: "text-weak", wrap: true })]
       if (s.attempt?.paste) {
-        nodes.push(button("Signing in from another device?", () => { s.expanded = !s.expanded; changed.Fire() }))
-        if (s.expanded) nodes.push(ui.field({ editor: s.editor, label: "Redirect URL", placeholder: "Paste the full redirect URL" }))
+        const section = [ui.divider(), ui.row({
+          key: "codex-redirect-toggle", role: "button", label: "Signing in from another device?",
+          align: "center", gap: 6, w: "full", h: 48,
+          onPress: () => {
+            if (s.busy || s.accepted) return
+            s.expanded = !s.expanded
+            changed.Fire()
+            if (s.expanded) task.defer(() => { if (login === s && s.expanded) s.editor.Focus() })
+          },
+        }, [ui.icon(s.expanded ? "chevron-down" : "chevron-right", { size: 14 }), ui.text("Signing in from another device?")])]
+        if (s.expanded) section.push(ui.col({ w: "full", gap: 8, pb: 16 }, [
+          ui.text("If your browser can't reach the machine running OpenCode, paste the URL it was redirected to.",
+            { color: "text-weak", wrap: true }),
+          ui.text("Redirect URL", { weight: "medium" }),
+          ui.field({ editor: s.editor, label: "Redirect URL", placeholder: "http://127.0.0.1:…/callback?code=…",
+            w: "full", size: "large", invalid: !!s.error, disabled: s.busy || s.accepted, onSubmit: () => submit(s) }),
+        ]))
+        section.push(ui.divider())
+        nodes.push(ui.col({ w: "full", align: "start", pt: 12 }, section))
       }
-      if (s.error) nodes.push(ui.text(s.error, { wrap: true }))
+      if (s.error) nodes.push(ui.text(s.error, { wrap: true, role: "alert" }))
       if (s.attempt) {
-        nodes.push(button("Open browser", () => System.OpenExternal(s.attempt.url)))
-        const hasCode = s.expanded && s.editor.Text().trim()
-        nodes.push(button(hasCode ? "Submit redirect URL" : "Waiting for authorization", () => submit(s), !hasCode || s.busy))
+        const ready = s.expanded && !s.accepted && !!s.editor.Text().trim()
+        nodes.push(ui.row({ w: "full", justify: "end", gap: 8, pt: 8 }, [
+          ui.button({ text: "Open browser", variant: "ghost", onPress: () => System.OpenExternal(s.attempt.url) }),
+          ui.button({ text: ready ? "Continue" : "Waiting for authorization", variant: ready ? "submit" : "neutral",
+            disabled: !ready || s.busy, loading: !ready || s.busy, onPress: () => submit(s) }),
+        ]))
       } else nodes.push(ui.text("Opening browser…"))
-      nodes.push(button("Cancel", close))
-      return ui.col({ w: "full", px: 16, py: 16, gap: 12 }, nodes)
+      return ui.col({ w: "full", px: 16, py: 16, gap: 8 }, nodes)
     })
   } })
 

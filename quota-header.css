@@ -135,10 +135,33 @@
 .codex-usage-credits { margin-top: 4px; }
 .codex-usage p { margin: 0; }
 
-.codex-login-remote summary { cursor: pointer; }
-.codex-login-remote p { margin-block: 8px 12px; }
-.codex-login-remote label {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 6px;
+/* Keep the host's dialog semantics, close button and focus trap; fit the large Connect frame. */
+[data-component="dialog-v2"]:has(.codex-login) [data-slot="dialog-container"] {
+  width: min(calc(100vw - 32px), 680px);
+  background: var(--v2-background-bg-base);
 }
+[data-component="dialog-v2"]:has(.codex-login) [data-slot="dialog-header"] {
+  position: relative;
+  height: 0;
+  padding: 0 !important;
+}
+[data-component="dialog-v2"]:has(.codex-login) [data-slot="dialog-title"] {
+  position: absolute;
+  clip-path: inset(50%);
+}
+[data-component="dialog-v2"]:has(.codex-login) [data-slot="dialog-close-button"] {
+  position: absolute;
+  inset: 16px 16px auto auto;
+  z-index: 1;
+}
+.codex-login { padding-top: 14px; font-size: 13px; line-height: 20px; }
+.codex-login p { margin: 0; color: var(--v2-text-text-muted); }
+.codex-login-crumb { display: flex; align-items: center; gap: 6px; margin: 0 26px 8px 0; color: var(--v2-text-text-muted); }
+.codex-login-crumb strong { font-weight: 530; color: var(--v2-text-text-base); }
+.codex-openai-mark { width: 16px; height: 16px; background: var(--v2-icon-icon-base); mask: url("./rune/icons/openai.svg") center/contain no-repeat; }
+.codex-login-remote { margin-top: 20px; border-block: 1px solid var(--v2-border-border-muted); }
+.codex-login-remote button { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 48px; cursor: pointer; }
+.codex-login-remote > p { margin-top: -8px; }
+.codex-login .codex-redirect-input { width: 100% !important; }
+.codex-login-remote label { display: grid; gap: 8px; margin: 16px 0 20px; }
+.codex-login [role="alert"] { color: var(--v2-text-text-critical); }

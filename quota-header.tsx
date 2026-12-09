@@ -178,6 +178,10 @@ export default Plugin.define({
             const [callback, setCallback] = createSignal("")
             const [busy, setBusy] = createSignal(false)
             const [error, setError] = createSignal("")
+            const [expanded, setExpanded] = createSignal(!input.session.server.local)
+            let redirectLabel: HTMLLabelElement | undefined
+            const [accepted, setAccepted] = createSignal(false)
+            const canSubmit = () => expanded() && !accepted() && !!callback().trim()
             let dismissed = false
             const active = () => !dismissed && current === scope
             onCleanup(() => {
@@ -222,40 +226,56 @@ export default Plugin.define({
             })
             async function submit() {
               const login = attempt()
-              if (!login?.paste || !callback().trim() || busy()) return
+              if (!login?.paste || !canSubmit() || busy()) return
               setBusy(true)
               setError("")
               try {
                 const { status, redirectRejected } = await login.submit(callback())
                 if (!active() || attempt() !== login) return
                 if (status === "pending" && redirectRejected) setError("Check the full redirect URL and try again.")
-                else setCallback("")
+                else { setCallback(""); setAccepted(true) }
                 finish(login, status)
               } catch {
                 if (active() && attempt() === login) setError("Could not finish sign-in. Check the full redirect URL and try again.")
               } finally { setBusy(false) }
             }
             return <ui.Dialog title="Connect › OpenAI"
-              description="Your browser opens so you can sign in to OpenAI. Come back here when you are done."
               footer={<Show when={attempt()} fallback={<ui.Button disabled={busy()} onClick={() => void connect()}>
                 {busy() ? "Opening browser…" : "Try again"}
               </ui.Button>}>{login => <>
                 <ui.Button variant="ghost" onClick={() => ctx.system.openExternal(login().url)}>Open browser</ui.Button>
-                <ui.Button disabled={!callback().trim() || busy()} busy={busy() || !callback().trim()} onClick={() => void submit()}>
-                  {callback().trim() ? "Submit redirect URL" : "Waiting for authorization"}
+                <ui.Button variant={canSubmit() ? "submit" : "neutral"} disabled={!canSubmit() || busy()}
+                  busy={busy() || !canSubmit()} onClick={() => void submit()}>
+                  {canSubmit() ? "Continue" : "Waiting for authorization"}
                 </ui.Button>
               </>}</Show>}>
-              <Show when={attempt()?.paste}>
-                <details class="codex-login-remote">
-                  <summary>Signing in from another device?</summary>
-                  <p>If your browser can’t reach the machine running OpenCode, paste the full URL it was redirected to.</p>
-                  <label>Redirect URL
-                    <ui.TextInput label="Redirect URL" type="url" size="large" placeholder="http://localhost:1457/auth/callback?code=…"
-                      value={callback()} disabled={busy()} onInput={value => { setCallback(value); setError("") }} onSubmit={() => void submit()} />
-                  </label>
-                </details>
-              </Show>
-              <Show when={error()}><p role="alert">{error()}</p></Show>
+              <div class="codex-login">
+                <div class="codex-login-crumb" aria-hidden="true">
+                  <span>Connect</span><ui.Icon name="chevron-right" size="small" />
+                  <span class="codex-openai-mark" /><strong>OpenAI</strong>
+                </div>
+                <p>Your browser opens so you can sign in to OpenAI. Come back here when you are done.</p>
+                <Show when={attempt()?.paste}>
+                  <div class="codex-login-remote">
+                    <button type="button" aria-expanded={expanded()} disabled={busy() || accepted()} onClick={() => {
+                      setExpanded(!expanded())
+                      if (expanded()) queueMicrotask(() => redirectLabel?.querySelector("input")?.focus())
+                    }}>
+                      <ui.Icon name={expanded() ? "chevron-down" : "chevron-right"} size="small" />
+                      Signing in from another device?
+                    </button>
+                    <Show when={expanded()}>
+                      <p>If your browser can't reach the machine running OpenCode, paste the URL it was redirected to.</p>
+                      <label ref={redirectLabel}>Redirect URL
+                        <ui.TextInput label="Redirect URL" type="url" size="large" placeholder="http://127.0.0.1:…/callback?code=…"
+                          value={callback()} disabled={busy() || accepted()} class="codex-redirect-input" invalid={!!error()}
+                          onInput={value => { setCallback(value); setError("") }} onSubmit={() => void submit()} />
+                      </label>
+                    </Show>
+                  </div>
+                </Show>
+                <Show when={error()}><p role="alert">{error()}</p></Show>
+              </div>
             </ui.Dialog>
           }))
         }
