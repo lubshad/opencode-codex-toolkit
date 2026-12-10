@@ -20,6 +20,8 @@ npm pack --dry-run
 
 ## Try a local build in OpenCode
 
+Run `npm run update:all` to rebuild the server, Desktop (Electron), TUI, and Rune bundles and install or update the local Rune companion. Pass `-- --data-dir "/path/to/Rune data"` to target a different Rune profile. This only builds the checkout on the current machine; npm-based installations and remote servers are updated separately.
+
 After `npm run build`, replace the npm entry in your global OpenCode config's `plugins` array with the **absolute path to the checkout directory**, not an individual source or bundle file:
 
 ```json
