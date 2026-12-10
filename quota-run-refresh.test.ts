@@ -67,3 +67,23 @@ test("overlapping sessions share checks and a finish during a slow read queues a
   mock.timers.tick(60_000)
   assert.equal(checks, 3)
 })
+
+test("disposing an active run cancels its timer with a browser-compatible receiver", ({ mock }) => {
+  mock.timers.enable({ apis: ["setTimeout"] })
+  const cancelTimer = globalThis.clearTimeout
+  const cancel = mock.method(globalThis, "clearTimeout", function (this: unknown, timer: Parameters<typeof clearTimeout>[0]) {
+    if (this !== undefined && this !== globalThis) throw new TypeError("Illegal invocation")
+    cancelTimer(timer)
+  })
+  const data = events()
+  let checks = 0
+  const runs = watchQuotaRuns(data, async () => { checks++ })
+  runs.observed(60_000)
+  data.emit("session.step.started")
+
+  runs.dispose()
+
+  assert.equal(cancel.mock.callCount(), 1)
+  mock.timers.tick(60_000)
+  assert.equal(checks, 0)
+})
