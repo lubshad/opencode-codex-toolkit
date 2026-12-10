@@ -30,10 +30,12 @@ In any of these interfaces, choose **Add account** if you need a compatible sign
 Keep the toolkit in the connected server's `opencode.json(c)`. Then, on the computer running Rune, install the native companion with:
 
 ```sh
-npx opencode-codex-toolkit install-rune
+npx opencode-codex-toolkit@latest install-rune
 ```
 
-The installer uses Node.js and puts the companion in `<Rune data>/plugins/opencode-codex-toolkit/`. For a Rune build or profile with a different data directory, append `--data-dir "/path/to/Rune data"`. Running the command again leaves an identical install in place. To replace a different existing copy, move it out of Rune's plugins directory first.
+The installer uses Node.js and puts the companion in `<Rune data>/plugins/opencode-codex-toolkit/`. For a Rune build or profile with a different data directory, append `--data-dir "/path/to/Rune data"`. The same command updates an existing Codex Usage install and leaves an identical install in place. After an update, fully quit and reopen Rune to load it.
+
+To build and install or update from a source checkout, run `npm ci` if dependencies aren't installed, then run `npm run update:rune` from the checkout. For a different Rune data directory, use `npm run update:rune -- --data-dir "/path/to/Rune data"`.
 
 For manual installation, copy the contents of `rune/` into that same destination, with `plugin.toml` and `init.js` directly inside it. If you’re using a source checkout, run `npm ci` and `npm run build:rune` first.
 

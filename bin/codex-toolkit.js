@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import {
-  copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync,
+  copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync,
 } from "node:fs"
 import { homedir } from "node:os"
-import { dirname, isAbsolute, join, resolve } from "node:path"
+import { dirname, isAbsolute, join, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
 
@@ -32,46 +32,74 @@ function installRune(dataDirectory) {
   const plugins = join(dataDirectory, "plugins")
   const destination = join(plugins, pkg.name)
 
-  function checkExistingInstallation() {
+  mkdirSync(plugins, { recursive: true })
+  // Only one installer can stage or swap this companion at a time.
+  const staging = join(plugins, ".codex-toolkit-install")
+  try {
+    mkdirSync(staging)
+  } catch (error) {
+    if (error.code === "EEXIST") {
+      throw new Error(`A Codex Usage installation is already in progress or was interrupted: ${staging}`)
+    }
+    throw error
+  }
+  const companion = join(staging, "companion")
+  const previous = join(staging, "previous")
+  let keepStaging = false
+  try {
     const existing = lstatSync(destination, { throwIfNoEntry: false })
-    if (!existing) return false
+    const manifest = join(destination, "plugin.toml")
+    if (existing && (
+      !existing.isDirectory() ||
+      !lstatSync(manifest, { throwIfNoEntry: false })?.isFile() ||
+      !/^\s*id\s*=\s*(['"])opencode-codex-toolkit\1\s*(?:#.*)?$/m.test(readFileSync(manifest, "utf8"))
+    )) {
+      throw new Error(`Refusing to replace a directory or file that is not the Codex Usage companion: ${destination}`)
+    }
 
-    const matches = existing.isDirectory() && companionFiles.every(file => {
+    const matches = existing && companionFiles.every(file => {
       const installed = join(destination, file.slice("rune/".length))
       return lstatSync(installed, { throwIfNoEntry: false })?.isFile()
         && readFileSync(installed).equals(readFileSync(join(packageRoot, file)))
     })
-    if (!matches) {
-      throw new Error(`A different companion already exists at ${destination}. Move it out of Rune's plugins directory before reinstalling.`)
+    if (matches) {
+      console.log(`Codex Usage is already installed at ${destination}.`)
+      return
     }
-    console.log(`Codex Usage is already installed at ${destination}.`)
-    return true
-  }
 
-  if (checkExistingInstallation()) return
+    if (existing) {
+      const installedPath = realpathSync(destination)
+      const sourcePath = realpathSync(packageRoot)
+      if (sourcePath === installedPath || sourcePath.startsWith(installedPath + sep)) {
+        throw new Error(`The install location contains the toolkit running this installer: ${destination}`)
+      }
+    }
 
-  mkdirSync(plugins, { recursive: true })
-  const staging = mkdtempSync(join(plugins, ".codex-toolkit-"))
-  const companion = join(staging, "companion")
-  try {
     for (const file of companionFiles) {
       const target = join(companion, file.slice("rune/".length))
       mkdirSync(dirname(target), { recursive: true })
       copyFileSync(join(packageRoot, file), target)
     }
 
+    if (existing) renameSync(destination, previous)
     try {
       renameSync(companion, destination)
     } catch (error) {
-      // Another installer may have registered the companion while we were copying it.
-      if (checkExistingInstallation()) return
+      if (existing) {
+        try {
+          renameSync(previous, destination)
+        } catch (restoreError) {
+          keepStaging = true
+          throw new Error(`Could not install Codex Usage: ${error.message}. Could not restore the previous installation: ${restoreError.message}. It remains at ${previous}.`)
+        }
+      }
       throw error
     }
-  } finally {
-    rmSync(staging, { recursive: true, force: true })
-  }
 
-  console.log(`Installed Codex Usage at ${destination}.`)
+    console.log(`${existing ? "Updated" : "Installed"} Codex Usage at ${destination}.`)
+  } finally {
+    if (!keepStaging) rmSync(staging, { recursive: true, force: true })
+  }
 }
 
 try {
@@ -89,7 +117,7 @@ try {
     const dataDirectory = values["data-dir"]
     if (dataDirectory === "") throw new Error("--data-dir must be a path.")
     installRune(dataDirectory ? resolve(dataDirectory) : defaultDataDirectory())
-    console.log("Open Rune and approve Codex Usage if prompted.")
+    console.log("Open or restart Rune and approve Codex Usage if prompted.")
   }
 } catch (error) {
   console.error(error.message)

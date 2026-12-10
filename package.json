@@ -44,7 +44,8 @@
     "build:tui": "vite build --config vite.tui.config.ts",
     "build": "npm run build:server && npm run build:gui && npm run build:tui && npm run build:rune",
     "prepack": "npm run build",
-    "build:rune": "bun build rune-file-bridge.cjs --target=node --format=cjs --minify --outfile dist/rune-file-bridge.cjs && bun build rune-workflows.ts --target=browser --format=cjs --outfile rune/workflows.js"
+    "build:rune": "bun build rune-file-bridge.cjs --target=node --format=cjs --minify --outfile dist/rune-file-bridge.cjs && bun build rune-workflows.ts --target=browser --format=cjs --outfile rune/workflows.js",
+    "update:rune": "npm run build:rune && node bin/codex-toolkit.js install-rune"
   },
   "dependencies": {
     "@opencode/plugin": "^2.4.3"
