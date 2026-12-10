@@ -30,12 +30,14 @@ In any of these interfaces, choose **Add account** if you need a compatible sign
 Keep the toolkit in the connected server's `opencode.json(c)`. Then, on the computer running Rune, install the native companion with:
 
 ```sh
-npx opencode-codex-toolkit install-rune
+npx opencode-codex-toolkit@latest install-rune
 ```
 
-The installer uses Node.js and puts the companion in `<Rune data>/plugins/opencode-codex-toolkit/`. For a Rune build or profile with a different data directory, append `--data-dir "/path/to/Rune data"`. Running the command again leaves an identical install in place. To replace a different existing copy, move it out of Rune's plugins directory first.
+The installer uses Node.js and puts the companion in `<Rune data>/plugins/opencode-codex-toolkit/`. For a Rune build or profile with a different data directory, append `--data-dir "/path/to/Rune data"`. The same command updates an existing Codex Usage install and leaves an identical install in place. After an update, fully quit and reopen Rune to load it.
 
-For manual installation, copy the contents of `rune/` into that same destination, with `plugin.toml` and `init.js` directly inside it.
+To build and install or update from a source checkout, run `npm ci` if dependencies aren't installed, then run `npm run update:rune` from the checkout. For a different Rune data directory, use `npm run update:rune -- --data-dir "/path/to/Rune data"`.
+
+For manual installation, copy the contents of `rune/` into that same destination, with `plugin.toml` and `init.js` directly inside it. If you’re using a source checkout, run `npm ci` and `npm run build:rune` first.
 
 | OS | Default Rune data directory |
 | --- | --- |
@@ -45,7 +47,7 @@ For manual installation, copy the contents of `rune/` into that same destination
 
 Launch Rune and approve **Codex Usage** when prompted. In a session, click the badge or run `/codex` to open the popover under the badge. Use the account's **⋯** menu to switch accounts, or redeem a reset credit after confirmation. **Add account** and **Reconnect** start Codex browser sign-in directly on the session’s server. Paste the redirect URL under **Signing in from another device?** if needed. After reconnecting an older sign-in, use **Verify and replace old sign-in** once Rune verifies a matching workspace. **Import account** and **⋯ → Export account** use the same single-account JSON files as Electron and the TUI. File transfers require Node.js on Rune’s PATH and HTTPS or a loopback connection; the Linux save picker also requires Zenity.
 
-Use a Rune build with plugin contract **1.15 or newer** (for example, [dev-557](https://github.com/anomalyco/opencode-rune/releases/tag/v0.0.0-dev-557)). For a one-launch development test, pass `--plugin-dir /absolute/path/to/opencode-codex-toolkit/rune` to the Rune executable. This skips the trust prompt, so only point it at trusted code.
+Use a Rune build with plugin contract **1.15 or newer** (for example, [dev-557](https://github.com/anomalyco/opencode-rune/releases/tag/v0.0.0-dev-557)). For a one-launch development test, build the companion as above, then pass `--plugin-dir /absolute/path/to/opencode-codex-toolkit/rune` to the Rune executable. This skips the trust prompt, so only point it at trusted code.
 
 ## Features
 

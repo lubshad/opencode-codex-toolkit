@@ -162,6 +162,36 @@ test("Rune confirms credit redemption and reuses the key when a reply is lost", 
   expect(redemptions[1][2]).toEqual(redemptions[0][2])
 })
 
+test("Rune refreshes an inactive account after redemption even when the popover is closed", async () => {
+  const active = account("Work", true)
+  const inactive = account("Personal", false)
+  const reset = Promise.withResolvers<unknown>()
+  const started = Promise.withResolvers<void>()
+  let personal = inactive
+  const rune = mount((_id, method, input) => {
+    if (method === "status") return ok({ accounts: input.activeOnly ? [active] : [active, personal] })
+    started.resolve()
+    return reset.promise
+  })
+  await rune.trigger()
+  rune.confirm(async () => true)
+  const redemption = rune.nodes().filter(node => node.text === "Use a reset credit")[1].onPress!()
+  await started.promise
+  expect(rune.calls.at(-1)?.[2].id).toBe(inactive.id)
+  await rune.badge().onPress!()
+  expect(rune.popover()).toBeUndefined()
+
+  personal = { ...inactive, resetCredits: 0, windows: [{ ...inactive.windows[0], remaining: 100 }] }
+  reset.resolve(ok({ outcome: "reset" }))
+  await redemption
+
+  expect(rune.calls.at(-1)?.slice(1, 3)).toEqual(["status", { activeOnly: false, includeCreditExpiry: false }])
+  const labels = rune.nodes().map(node => node.text)
+  expect(labels).toContain("100% remaining")
+  expect(labels).toContain("Reset credits: 0")
+  expect(rune.popover()).toBeUndefined()
+})
+
 test("a reset completing after navigation does not refresh the new server", async () => {
   const reset = Promise.withResolvers<unknown>()
   const started = Promise.withResolvers<void>()

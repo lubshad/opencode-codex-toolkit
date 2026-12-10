@@ -56,10 +56,9 @@ module.exports = plugin.defineWindow(ctx => {
     return !disposed && scope === target
   }
 
-  async function refresh(target, full = Popover.IsOpen("usage"), force = false) {
+  async function refresh(target, { full = Popover.IsOpen("usage"), includeCreditExpiry = full, force = false } = {}) {
     if (!target || !current(target) || !Server.IsLive()) return
-    if (full) await target.quotas.refresh({ includeCreditExpiry: true, force })
-    else await target.quotas.refreshBadge(force)
+    await target.quotas.refresh({ activeOnly: !full, includeCreditExpiry, force })
   }
 
   const { connect, replace, transfer, close } = require("./accounts")(ctx, { current, rpc, refresh, changed })
@@ -79,7 +78,7 @@ module.exports = plugin.defineWindow(ctx => {
     changed.Fire()
     const target = scope
     if (!target) return
-    target.runs = quotaPolling(() => refresh(target, false), {
+    target.runs = quotaPolling(() => refresh(target, { full: false }), {
       now: () => System.Now(), schedule: (fn, ms) => task.delay(ms / 1000, fn), cancel: timer => task.cancel(timer),
     })
     target.quotas = quotaRefresh(({ activeOnly, includeCreditExpiry }) =>
@@ -109,7 +108,7 @@ module.exports = plugin.defineWindow(ctx => {
   function open(target = scope) {
     if (!target || !current(target)) return
     showPopover()
-    return refresh(target, true)
+    return refresh(target, { full: true })
   }
 
   function toggle(target) {
@@ -158,9 +157,13 @@ module.exports = plugin.defineWindow(ctx => {
         ? "Could not confirm the reset. Check the refreshed limits before retrying."
         : "Could not switch accounts. Try again.")
     } finally {
-      target.pending = false
-      if (current(target)) changed.Fire()
-      await refresh(target, Popover.IsOpen("usage"), true)
+      try {
+        const open = Popover.IsOpen("usage")
+        await refresh(target, { full: redeem || open, includeCreditExpiry: open, force: true })
+      } finally {
+        target.pending = false
+        if (current(target)) changed.Fire()
+      }
     }
   }
 
@@ -252,7 +255,7 @@ module.exports = plugin.defineWindow(ctx => {
           children.push(ui.col({ key: `codex-account-${account.id}`, w: "full", gap: 8 }, details))
         }
         if (live && target.error) children.push(ui.row({}, [
-          ui.button({ text: "Retry", size: "small", disabled: !!target.pending, onPress: () => refresh(target, true) }),
+          ui.button({ text: "Retry", size: "small", disabled: !!target.pending, onPress: () => refresh(target, { full: true }) }),
         ]))
         return ui.col({ w: 400, maxH: 560, shrink: true, scrollY: true,
           fill: "surface-1", border: "border-base", radius: 8, shadow: "floating", role: "region", label: title,
@@ -279,7 +282,7 @@ module.exports = plugin.defineWindow(ctx => {
   Server.OnEvent("credential.switched").Connect(event => {
     const data = event.data?.integrationID ? event.data : event.data?.data
     if (scope && event.serverId === scope.serverId && data?.integrationID === "openai") {
-      return refresh(scope, Popover.IsOpen("usage"), true)
+      return refresh(scope, { force: true })
     }
   })
   Server.Connected.Connect(connected => { if (connected) return refresh(scope) })
