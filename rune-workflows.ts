@@ -1,6 +1,7 @@
 import fileBridge from "./dist/rune-file-bridge.cjs" with { type: "text" }
-import { importAccount, replaceAccount } from "./account-workflows"
+import { accountImportMessage, importAccounts, replaceAccount } from "./account-workflows"
+import { accountExportError } from "./export-errors"
 import { beginBrowserSignIn } from "./browser-sign-in"
 import { resetCreditAttempts } from "./reset-credit"
 
-module.exports = { fileBridge, importAccount, replaceAccount, beginBrowserSignIn, resetCreditAttempts }
+module.exports = { fileBridge, accountImportMessage, importAccounts, replaceAccount, beginBrowserSignIn, resetCreditAttempts, accountExportError }

@@ -5,6 +5,59 @@ import { generateImage } from "./legacy-codex"
 import { setupQuotaStatus } from "./quota-status"
 import type { QuotaStatus } from "./quota-rpc"
 
+test("Team sign-ins show the name of their verified workspace and fall back without losing quota", async () => {
+  const workspaceIDs = ["studio", "agency", "missing", "unavailable"]
+  const credentials = workspaceIDs.map(id => ({ id, type: "credential", method: "oauth", label: id }))
+  let status!: (input: object) => Promise<QuotaStatus>
+  await setupQuotaStatus({
+    integration: { get: async () => ({ data: { connections: credentials } }), connection: {
+      active: async () => credentials[0], resolve: async (account: { id: string }) => ({
+        type: "oauth", access: "test-access", methodID: "chatgpt-browser", metadata: { accountID: account.id },
+      }),
+    } },
+    storage: {},
+    rpc: { register: (_contract: unknown, methods: { status: typeof status }) => { status = methods.status } },
+  } as unknown as Plugin.Context)
+  const original = globalThis.fetch
+  const checks: string[] = []
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    const id = new Headers(init.headers).get("chatgpt-account-id")!
+    switch (new URL(url).pathname) {
+      case "/backend-api/wham/usage":
+        return Response.json({ account_id: id, email: "owner@example.test", plan_type: "team", rate_limit: {
+          primary_window: { limit_window_seconds: 18_000, used_percent: 10 },
+        } })
+      case "/backend-api/wham/accounts/check":
+        checks.push(id)
+        if (id === "unavailable") return new Response(null, { status: 403 })
+        return Response.json({
+          accounts: [{ id: "agency", name: "Agency" }, { id: "studio", name: " Studio " }],
+          default_account_id: "agency",
+        })
+      default:
+        throw new Error(`Unexpected URL: ${url}`)
+    }
+  }) as typeof fetch
+  try {
+    const { accounts } = await status({})
+    assert.deepEqual(accounts.map(account => account.summary), [
+      "owner@example.test · Studio", "owner@example.test · Agency",
+      "owner@example.test · team", "owner@example.test · team",
+    ])
+    assert.equal(Object.hasOwn(accounts[2], "workspaceName"), false)
+    assert.equal(Object.hasOwn(accounts[3], "workspaceName"), false)
+    for (const [index, account] of accounts.entries()) {
+      assert.equal(account.state, "ready")
+      assert.equal(account.plan, "team")
+      assert.equal(account.identity, JSON.stringify(["owner@example.test", workspaceIDs[index]]))
+      assert.equal(account.windows[0].remaining, 90)
+    }
+    assert.equal((await status({ activeOnly: true })).accounts[0].workspaceName, "Studio")
+    await status({})
+    assert.deepEqual(checks.sort(), [...workspaceIDs].sort())
+  } finally { globalThis.fetch = original }
+})
+
 test("one browser credential serves quota, transfers, credit resets and images without a profile", async () => {
   const credentials = [
     { id: "browser", type: "credential", method: "oauth", label: "Browser" },
@@ -14,10 +67,12 @@ test("one browser credential serves quota, transfers, credit resets and images w
   const value = { type: "oauth", access: login.access, refresh: "test-refresh", expires: 100, methodID: "chatgpt-browser",
     metadata: { accountID: login.accountID } }
   let oldEmail = "different@example.test"
+  let oldRefresh = value.refresh
   let handlers!: {
     status(input: object): Promise<QuotaStatus>
     redeem(input: object): Promise<{ outcome: string }>
     exportAccount(input: object, ctx: object): Promise<{ bundle: string }>
+    exportAccounts(input: object, ctx: object): Promise<{ bundle: string }>
   }
   let credits = false
   let images = 0
@@ -68,7 +123,7 @@ test("one browser credential serves quota, transfers, credit resets and images w
     const setup = () => setupQuotaStatus({
       integration: { get: async () => ({ data: { connections: credentials } }), connection: {
         active: async () => credentials[0], resolve: async (account: { id: string }) => account.id === "browser" ? value :
-          { ...value, methodID: "chatgpt-token-sharing", metadata: { email: oldEmail } },
+          { ...value, refresh: oldRefresh, methodID: "chatgpt-token-sharing", metadata: { email: oldEmail } },
       } },
       storage: { get: async (key: string) => store.get(key), set: async (key: string, value: unknown) => store.set(key, value),
         remove: async (key: string) => store.delete(key) },
@@ -88,6 +143,7 @@ test("one browser credential serves quota, transfers, credit resets and images w
     assert.match(ready.description, /workspace/)
     assert.equal(ready.windows[0].remaining, 90)
     assert.equal(old.state, "reconnect")
+    assert.equal(old.exportable, true)
     assert.equal(old.replacementID, undefined)
     oldEmail = "owner@example.test"
     assert.equal((await handlers.status({})).accounts[1].replacementID, undefined)
@@ -98,6 +154,20 @@ test("one browser credential serves quota, transfers, credit resets and images w
     const { bundle } = await handlers.exportAccount({ id: "old" }, {})
     assert.deepEqual(JSON.parse(bundle), [{ id: "old", label: "Old", integrationID: "openai", active: false,
       value: { ...value, methodID: "chatgpt-token-sharing", metadata: { email: oldEmail } } }])
+    const batch = await handlers.exportAccounts({ ids: ["old", "browser"] }, {})
+    assert.deepEqual(JSON.parse(batch.bundle).map(({ id, active }) => ({ id, active })), [
+      { id: "old", active: false }, { id: "browser", active: true },
+    ])
+    oldRefresh = ""
+    assert.equal((await handlers.status({})).accounts[1].exportable, false)
+    const exportContext = { error(type: string, message: string, data: object) {
+      assert.equal(type, "export_failed")
+      assert.deepEqual(data, { reason: "credential" })
+      throw new Error(message)
+    } }
+    await assert.rejects(handlers.exportAccount({ id: "old" }, exportContext), /could not export/)
+    await assert.rejects(handlers.exportAccounts({ ids: ["browser", "old"] }, exportContext), /could not export/)
+    oldRefresh = value.refresh
     const redemption = { id: "browser", identity: ready.identity, idempotencyKey: "retry-key" }
     await assert.rejects(handlers.redeem({ ...redemption, identity: oldEmail }))
     const afterRejected = usageReads

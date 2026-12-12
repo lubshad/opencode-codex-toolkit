@@ -1,13 +1,16 @@
 import type { Plugin } from "@opencode/plugin"
 import { quotaReadings } from "./quota-readings"
 import { creditExpiryCache } from "./credit-expiry-cache"
-import type { LegacyLogin, redeemCredit } from "./legacy-codex"
+import { readWorkspaceName, type LegacyLogin, type redeemCredit } from "./legacy-codex"
 
 type Cooldown = { until: number; known: boolean }
 
 export function accountReadings(storage: Plugin.Context["storage"]) {
   const usage = quotaReadings()
   const expiry = creditExpiryCache(storage)
+  const workspaceNames = new Map<string, {
+    accountID: string; expires: number; result: ReturnType<typeof readWorkspaceName>
+  }>()
   const pending = new Map<string, Promise<unknown>>()
   const redeeming = new Set<string>()
 
@@ -26,6 +29,17 @@ export function accountReadings(storage: Plugin.Context["storage"]) {
       const creditExpiry = await expiry.read(id, reading.identity, reading.resetCredits, includeCreditExpiry, login).catch(() => null)
       return { ...reading, creditExpiry }
     }),
+    workspaceName(id: string, login: LegacyLogin) {
+      const cached = workspaceNames.get(id)
+      if (cached?.accountID === login.accountID && cached.expires > Date.now()) return cached.result
+      const result = readWorkspaceName(login).catch(() => undefined)
+      const entry = { accountID: login.accountID, expires: Infinity, result }
+      workspaceNames.set(id, entry)
+      void result.then(name => {
+        entry.expires = Date.now() + (name ? 15 * 60_000 : 60_000)
+      })
+      return result
+    },
     refreshAfterMs: usage.refreshAfterMs,
     recordCap: (id: string, now: number, reset?: number) => run(id, async () => {
       const previous = await storage.get(`quota/${id}`) as Cooldown | undefined
@@ -56,6 +70,7 @@ export function accountReadings(storage: Plugin.Context["storage"]) {
     },
     remove: (id: string) => run(id, async () => {
       usage.invalidate(id)
+      workspaceNames.delete(id)
       try { await expiry.clear(id) }
       finally { await storage.remove(`quota/${id}`) }
     }),

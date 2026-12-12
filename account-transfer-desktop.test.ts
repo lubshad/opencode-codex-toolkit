@@ -3,16 +3,20 @@ import { mock, test } from "bun:test"
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { parseTransfer } from "./account-transfer"
+import { parseTransfers } from "./account-transfer"
 import { exportBackup } from "./account-transfer-client"
 
 let handlers: any
 let client: any
 let savePath: string
+let openPaths: string[] | undefined
 let serverURL = "http://localhost:1234"
 mock.module("electron", () => ({
   BrowserWindow: { fromId: () => ({}) },
-  dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [savePath] }), showSaveDialog: async () => ({ canceled: false, filePath: savePath }) },
+  dialog: { showOpenDialog: async (_window: unknown, options: { properties: string[] }) => {
+    assert.ok(options.properties.includes("multiSelections"))
+    return { canceled: false, filePaths: openPaths ?? [savePath] }
+  }, showSaveDialog: async () => ({ canceled: false, filePath: savePath }) },
 }))
 mock.module("@opencode/client", () => ({ OpenCode: { make: () => client } }))
 const { setupAccountTransferDesktop } = await import("./account-transfer-desktop")
@@ -57,9 +61,9 @@ async function importEntry(entry: typeof backup) {
   } finally { await rm(directory, { recursive: true, force: true }) }
 }
 
-test("rejects multi-account, wrong integration and old encrypted backups", () => {
-  for (const bundle of [JSON.stringify([backup, backup]), JSON.stringify([{ ...backup, integrationID: "other" }]), "CodexToolkit.1.old"]) {
-    assert.throws(() => parseTransfer(bundle))
+test("rejects wrong integration and old encrypted backups", () => {
+  for (const bundle of [JSON.stringify([{ ...backup, integrationID: "other" }]), "CodexToolkit.1.old"]) {
+    assert.throws(() => parseTransfers(bundle))
   }
 })
 
@@ -89,7 +93,7 @@ test("repeat import applies the new name and selects the imported credential for
         activate: async ({ credentialID }: any) => { calls.push("activate"); active = credentialID },
       },
     }
-    assert.equal(await importEntry(backup), "imported")
+    assert.deepEqual(await importEntry(backup), { saved: 1, reconnect: 0, reconnectActive: false })
     assert.equal(active, reuse ? "previous" : "new")
     assert.equal(rows.find(row => row.id === active)?.label, backup.label)
     assert.deepEqual(calls, ["create", "rename", "activate"])
@@ -105,8 +109,7 @@ test("export replaces the chosen backup after save-dialog confirmation", async (
     client = { rpc: () => ({ exportAccount: async () => {
       throw { type: "export_failed", message: "untrusted server detail", data: { reason: "credential" } }
     } }) }
-    await assert.rejects(handlers.export({ serverID: "server", id: "source" }, caller),
-      /Reconnect the account/)
+    assert.deepEqual(await handlers.export({ serverID: "server", id: "source" }, caller), { reason: "credential" })
     assert.equal(await readFile(savePath, "utf8"), "old backup")
     client = { rpc: () => ({ exportAccount: async () => ({ bundle: JSON.stringify([backup]) }) }) }
     assert.equal(await handlers.export({ serverID: "server", id: "source" }, caller), "exported")
@@ -141,14 +144,58 @@ test("older imports require an active destination and report the selection retur
     },
   }
   const older = { ...backup, value: { ...backup.value, methodID: "chatgpt-token-sharing" } }
-  await assert.rejects(importEntry(older), /Select a ChatGPT sign-in first/)
+  assert.deepEqual(await importEntry(older), { reason: "inactive", saved: 0, total: 1 })
   assert.equal(creates, 0)
   current = "original"
-  assert.equal(await importEntry(older), "relink")
+  assert.deepEqual(await importEntry(older), { saved: 1, reconnect: 1, reconnectActive: false })
   assert.equal(current, "original")
   changedDuringCreate = true
-  assert.equal(await importEntry(older), "relinkActive")
+  assert.deepEqual(await importEntry(older), { saved: 1, reconnect: 1, reconnectActive: true })
   assert.equal(selected, false)
   client.credential.activate = async () => { throw new Error("Activation failed") }
-  await assert.rejects(importEntry(backup), /could not be selected for chat/)
+  assert.deepEqual(await importEntry(backup), { reason: "select", saved: 1, total: 1 })
+})
+
+test("Electron exports the selected accounts and imports multiple files without switching accounts", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "codex-desktop-batch-"))
+  try {
+    savePath = join(directory, "accounts.json")
+    const other = { ...backup, id: "other" }
+    const single = join(directory, "single.json")
+    const created: string[] = []
+    client = {
+      rpc: () => ({
+        exportAccounts: async ({ ids }: { ids: string[] }) => {
+          assert.deepEqual(ids, [backup.id, other.id])
+          return { bundle: JSON.stringify([backup, other]) }
+        },
+        accounts: async () => [{ id: "destination", active: true }],
+      }),
+      credential: {
+        create: async ({ id, activate }: { id: string; activate: boolean }) => {
+          assert.equal(activate, false)
+          created.push(id)
+          return { id, active: false }
+        },
+        update: async () => {},
+        activate: async () => { assert.fail("batch import must not activate an account") },
+      },
+    }
+    assert.equal(await handlers.export({ serverID: "server", ids: [backup.id, other.id] }, caller), "exported")
+    await writeFile(single, JSON.stringify([{ ...backup, id: "third" }]))
+    openPaths = [savePath, single]
+    assert.deepEqual(await handlers.import({ serverID: "server" }, caller), { saved: 3, reconnect: 0, reconnectActive: false })
+    assert.deepEqual(created, [backup.id, other.id, "third"])
+    client.credential.update = async ({ credentialID }: { credentialID: string }) => {
+      if (credentialID === other.id) throw new Error("untrusted server detail")
+    }
+    assert.deepEqual(await handlers.import({ serverID: "server" }, caller), { reason: "name", saved: 2, total: 3 })
+    client.rpc = () => ({ exportAccounts: async () => {
+      throw { type: "export_failed", data: { reason: "size" } }
+    } })
+    assert.deepEqual(await handlers.export({ serverID: "server", ids: [backup.id, other.id] }, caller), { reason: "size" })
+  } finally {
+    openPaths = undefined
+    await rm(directory, { recursive: true, force: true })
+  }
 })

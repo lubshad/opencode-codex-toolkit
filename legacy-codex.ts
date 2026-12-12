@@ -18,10 +18,11 @@ export async function savedLogin(ctx: Plugin.Context, id: string) {
   return login
 }
 
-type Endpoint = "wham/usage" | "wham/rate-limit-reset-credits" | "wham/rate-limit-reset-credits/consume" | "codex/images/generations" | "codex/images/edits"
+const accountsCheck = "wham/accounts/check"
+type Endpoint = typeof accountsCheck | "wham/usage" | "wham/rate-limit-reset-credits" | "wham/rate-limit-reset-credits/consume" | "codex/images/generations" | "codex/images/edits"
 
 async function api(login: LegacyLogin, endpoint: Endpoint, body?: object, signal?: AbortSignal) {
-  const timeout = AbortSignal.timeout(endpoint.startsWith("codex/images/") ? 30 * 60_000 : 15_000)
+  const timeout = AbortSignal.timeout(endpoint === accountsCheck ? 3_000 : endpoint.startsWith("codex/images/") ? 30 * 60_000 : 15_000)
   const response = await fetch(`https://chatgpt.com/backend-api/${endpoint}`, {
     method: body ? "POST" : "GET", redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     headers: { authorization: `Bearer ${login.access}`, accept: "application/json", originator: "opencode",
@@ -51,13 +52,18 @@ export async function readUsage(login: LegacyLogin, signal?: AbortSignal) {
   const count = data.rate_limit_reset_credits?.available_count
   const plan = typeof data.plan_type === "string" && data.plan_type ? data.plan_type : undefined
   return { identity: JSON.stringify([data.email.toLowerCase(), data.account_id]), observed,
-     email: data.email as string, plan,
-     summary: [data.email, plan].filter(Boolean).join(" · "),
-     description: [data.email, plan, data.account_id].filter(Boolean).join(" · "), windows,
+    email: data.email as string, accountID: data.account_id as string, plan, windows,
     resetCredits: Number.isSafeInteger(count) && count >= 0 ? count as number : null,
     included: data.rate_limit?.allowed === true && data.rate_limit.limit_reached === false &&
       data.spend_control?.reached !== true && windows.length > 0 && windows.every(w => w.remaining !== null && w.remaining > 0),
     noPaidCredits: data.credits?.has_credits === false && data.credits?.unlimited === false }
+}
+
+export async function readWorkspaceName(login: LegacyLogin): Promise<string | undefined> {
+  const data = await api(login, accountsCheck)
+  if (!Array.isArray(data?.accounts)) return
+  const account = data.accounts.find(entry => entry?.id === login.accountID)
+  return typeof account?.name === "string" ? account.name.trim() || undefined : undefined
 }
 
 export async function availableCreditExpiries(login: LegacyLogin) {

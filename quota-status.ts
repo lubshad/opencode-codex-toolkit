@@ -1,5 +1,5 @@
 import type { Plugin } from "@opencode/plugin"
-import { transferEntry } from "./account-transfer"
+import { accountBackupEntry, transferLimit } from "./account-transfer"
 import { legacyLogin, redeemCredit, savedLogin } from "./legacy-codex"
 import { accountReadings } from "./account-readings"
 import { quotaRpc, type QuotaAccount } from "./quota-rpc"
@@ -14,10 +14,11 @@ export async function setupQuotaStatus(ctx: Plugin.Context, readings = accountRe
     const selected = activeOnly ? available.filter(account => account.id === activeID) : available
     const rows = await Promise.all(selected.map(async (account): Promise<QuotaAccount> => {
       const row = { label: account.label, id: account.id, active: account.id === activeID,
-        state: "reconnect", identity: "", description: "", windows: [], resetCredits: null }
+        state: "reconnect", identity: "", description: "", windows: [], resetCredits: null, exportable: false }
       const value = await ctx.integration.connection.resolve(account).catch(() => undefined)
       const login = legacyLogin(value)
       if (!value || value.type !== "oauth") return { ...row, state: "unavailable", description: "Could not read sign-in. Retry or reconnect." }
+      row.exportable = !!accountBackupEntry(row, value)
       if (!login) {
         // A previously confirmed profile identifies the workspace during migration.
         // It is never used for tokens, quota or images.
@@ -34,9 +35,15 @@ export async function setupQuotaStatus(ctx: Plugin.Context, readings = accountRe
         return { ...row, identity, description: "Reconnect with Codex browser (legacy)." }
       }
       try {
-        const { identity, description, summary, email, plan, windows, resetCredits, observed, creditExpiry } =
+        const { identity, accountID, email, plan, windows, resetCredits, observed, creditExpiry } =
           await readings.read(account.id, login, includeCreditExpiry)
-        return { ...row, identity, description, summary, email, plan, windows, resetCredits, creditExpiry, observed, state: "ready" }
+        const workspaceName = plan === "team" || plan === "business"
+          ? await readings.workspaceName(account.id, { ...login, accountID }) : undefined
+        const summary = [email, workspaceName ?? plan].filter(Boolean).join(" · ")
+        const description = `${summary} · ${accountID}`
+        return { ...row, identity, description, summary, email, ...(plan ? { plan } : {}),
+          ...(workspaceName ? { workspaceName } : {}),
+          windows, resetCredits, creditExpiry, observed, state: "ready" }
       } catch {
         return { ...row, state: "unavailable", description: "Could not verify usage. Retry or reconnect." }
       }
@@ -50,6 +57,22 @@ export async function setupQuotaStatus(ctx: Plugin.Context, readings = accountRe
     }
     return rows
   }
+
+  async function exportBundle(ids: string[]) {
+    const [integration, active] = await Promise.all([
+      ctx.integration.get({ integrationID: "openai" }), ctx.integration.connection.active("openai"),
+    ])
+    const entries = await Promise.all(ids.map(async id => {
+      const account = integration.data.connections.find(c => c.type === "credential" && c.id === id)
+      if (account?.type !== "credential") throw new Error(exportErrors.credential)
+      const value = await ctx.integration.connection.resolve(account)
+      const entry = accountBackupEntry({ id, label: account.label, active: active?.type === "credential" && active.id === id }, value)
+      if (!entry) throw new Error(exportErrors.credential)
+      return entry
+    }))
+    return JSON.stringify(entries, null, 2) + "\n"
+  }
+
   await ctx.rpc.register(quotaRpc, {
     accounts: () => accounts(),
     status: async input => {
@@ -73,18 +96,19 @@ export async function setupQuotaStatus(ctx: Plugin.Context, readings = accountRe
     },
     exportAccount: async (input, context) => {
       const { id } = input as { id: string }
-      const { data } = await ctx.integration.get({ integrationID: "openai" })
-      const account = data.connections.find(c => c.type === "credential" && c.id === id)
-      const value = account && await ctx.integration.connection.resolve(account)
-      if (account?.type !== "credential") return context.error("export_failed", exportErrors.credential, { reason: "credential" })
-      const active = await ctx.integration.connection.active("openai")
       try {
-        const entry = transferEntry({ id, label: account.label, integrationID: "openai", value,
-          active: active?.type === "credential" && active.id === id })
-        return { bundle: JSON.stringify([entry], null, 2) + "\n" }
+        return { bundle: await exportBundle([id]) }
       } catch {
         return context.error("export_failed", exportErrors.credential, { reason: "credential" })
       }
+    },
+    exportAccounts: async (input, context) => {
+      const { ids } = input as { ids: string[] }
+      const bundle = await exportBundle(ids).catch(() => undefined)
+      if (!bundle) return context.error("export_failed", exportErrors.credential, { reason: "credential" })
+      if (Buffer.byteLength(bundle) > transferLimit)
+        return context.error("export_failed", exportErrors.size, { reason: "size" })
+      return { bundle }
     },
   })
 }

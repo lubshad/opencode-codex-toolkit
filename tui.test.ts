@@ -60,7 +60,7 @@ test("unknown 5h quota is n/a in the menu and details and falls back to weekly i
   assert.equal(badge(account), "Codex · Work · Weekly 0%")
   assert.equal(badge({ ...account, windows: [week, { ...weekly, minutes: 300 }] }), "Codex · Work · 5h 0%")
   assert.ok(!actions(account).includes("Switch to this account"))
-  assert.deepEqual(actions({ ...account, state: "reconnect", replacementID: "two" }), ["Reconnect", "Verify and replace old sign-in"])
+  assert.deepEqual(actions({ ...account, state: "reconnect", replacementID: "two" }), ["Reconnect", "Verify and replace old sign-in", "Rename", "Remove"])
 })
 
 test("account picker filters by label and distinguishes zero from unknown", () => {
@@ -82,6 +82,9 @@ test("compact account details distinguish exhausted and unavailable quota", () =
   }, now)
   assert.equal(view.title, "Work · Plus · Active")
   assert.equal(view.subtitle, "owner@example.test")
+  const named = accountDetails({ ...account, email: "owner@example.test", plan: "team", workspaceName: "Studio" }, now)
+  assert.equal(named.title, "Work · Team · Active")
+  assert.equal(named.subtitle, "owner@example.test · Studio")
   assert.equal(view.checked, `Last checked ${new Date(now).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`)
   assert.equal(view.credits, "Reset credits: 2")
   assert.match(view.expiry!, /^Next expires /)
@@ -128,4 +131,21 @@ test("a replacement identity changed during confirmation cannot retire the origi
   } as unknown as Plugin.Context, new AbortController().signal)
   await assert.rejects(perform("Verify and replace old sign-in", old), /Replacement changed/)
   assert.equal(writes, 0)
+})
+test("TUI renames saved sign-ins and only removes them after confirmation", async () => {
+  const calls: unknown[] = []
+  let confirmed = false
+  const perform = accountActions({
+    ui: { dialog: { prompt: async () => "  New name  ", confirm: async () => confirmed } },
+    client: { rpc: () => ({}), credential: {
+      update: async (input: unknown) => { calls.push(input) },
+      remove: async (input: unknown) => { calls.push(input) },
+    } },
+  } as unknown as Parameters<typeof accountActions>[0], new AbortController().signal)
+  assert.equal(await perform("Rename", account), "Account renamed.")
+  await perform("Remove", account)
+  assert.deepEqual(calls, [{ credentialID: account.id, label: "New name" }])
+  confirmed = true
+  assert.equal(await perform("Remove", account), "Account removed.")
+  assert.deepEqual(calls.at(-1), { credentialID: account.id })
 })

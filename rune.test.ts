@@ -11,9 +11,13 @@ const account = (label: string, active: boolean) => ({
 })
 type Call = [string, string, Record<string, unknown>, { server: string; directory: string }]
 const ok = (output: unknown) => ({ ok: true, json: { output } })
-type Node = { key?: string; text?: string; onPress?: () => Promise<void>; children?: Node[] }
+type Node = {
+  key?: string; text?: string; label?: string; pin?: object; checked?: boolean; disabled?: boolean
+  onPress?: () => Promise<void>; onChange?: (event: { checked: boolean }) => void; children?: Node[]
+}
 
-function mount(reply: (...call: Call) => unknown, request = async (...args: any[]): Promise<any> => ({ ok: false })) {
+function mount(reply: (...call: Call) => unknown, request = async (...args: any[]): Promise<any> => ({ ok: false }),
+  runFile?: (input: { action: string; stdin: string }) => { ok: boolean; stdout: string }) {
   const calls: Call[] = []
   const jobs: Promise<unknown>[] = []
   const events = new Map<string, (...args: any[]) => any>()
@@ -23,7 +27,7 @@ function mount(reply: (...call: Call) => unknown, request = async (...args: any[
   let narrow = false
   let popover: { id: string; anchorKey: string; side: string; align: string } | undefined
   let confirm = async () => false
-  let menu: { anchorKey: string; items: { id: string; title: string }[] } | undefined
+  let prompt = async (_options: { initial: string }): Promise<string | null> => null
   let slot: { at: string; order: number; render(view: unknown, props: unknown): Node }
   let command: { slash: { name: string }; run(): Promise<void> }
   let panel: { render(view: unknown): Node }
@@ -38,6 +42,7 @@ function mount(reply: (...call: Call) => unknown, request = async (...args: any[
   }
   const ui = {
     icon: () => ({}), iconButton: (props: Node) => props, button: (props: Node) => props, field: (props: Node) => props,
+    checkbox: (props: Node) => props,
     text: (text: string) => ({ text }), col: container, row: container, box: container, divider: () => ({}),
   }
   function load(name: string): unknown {
@@ -48,14 +53,51 @@ function mount(reply: (...call: Call) => unknown, request = async (...args: any[
     runInNewContext(readFileSync(new URL("./rune/accounts.js", import.meta.url), "utf8"), { module, require: load, task })
     return module.exports
   }
-  runInNewContext(source, { module, require: load, task })
+  // Match Rune's non-callable Symbol object.
+  runInNewContext(source, { module, require: load, task, Symbol: {
+    asyncIterator: Symbol.asyncIterator, iterator: Symbol.iterator,
+    toPrimitive: Symbol.toPrimitive, toStringTag: Symbol.toStringTag,
+  } })
   let dialogID: string | undefined
-  let dialog: { render(view: unknown): Node; onDismiss(): void }
+  type DialogSpec = { id: string; render(view: unknown): Node; onDismiss(): void }
+  const dialogs = new Map<string, DialogSpec>()
   const urls: string[] = []
+  const errors: string[] = []
   let text = ""
   module.exports({
     services: {
-      Servers: { Endpoint: () => ({ sameMachine: true }) },
+      App: { Platform: "macos" },
+      Process: {
+        RunAsync: ({ args }: { args: string[] }) => runFile!({ action: args.at(-2)!, stdin: "" }),
+        Spawn({ args }: { args: string[] }) {
+          const action = args.at(-2)!
+          const exit = Promise.withResolvers<{ code: number }>()
+          let output: (stream: string, line: string) => void = () => {}
+          let bundle = ""
+          let closed = false
+          return {
+            Output: { Connect(receive: typeof output) {
+              output = receive
+              queueMicrotask(() => output("stdout", "ready"))
+              return { Disconnect() {} }
+            } },
+            WaitAsync: () => exit.promise,
+            Write(text: string, close: boolean) {
+              if (closed) return false
+              closed = close
+              if (!close) {
+                bundle = JSON.parse(text)
+                queueMicrotask(() => output("stdout", "prepared"))
+              } else if (text === "commit\n") {
+                const result = runFile!({ action, stdin: bundle })
+                exit.resolve({ code: result.ok ? 0 : 1 })
+              } else exit.resolve({ code: 1 })
+              return true
+            },
+          }
+        },
+      },
+      Servers: { Endpoint: () => ({ sameMachine: true, url: "http://localhost:4096" }) },
       Sessions: { Routed: () => session, RoutedChanged: signal("route") },
       Server: {
         IsLive: () => true, CanWrite: () => true, Connected: signal("connected"), OnEvent: signal,
@@ -67,20 +109,20 @@ function mount(reply: (...call: Call) => unknown, request = async (...args: any[
         Open: (spec: typeof popover) => { popover = spec },
         Close: () => { popover = undefined },
       },
-      Menu: { OpenAsync: (spec: typeof menu) => { menu = spec; return "switch" } },
       Layout: { Narrow: () => narrow },
       Dialog: {
         AnyOpen: () => !!dialogID, IsOpen: (id: string) => dialogID === id,
         Open: (id: string) => { dialogID = id }, Close: () => { dialogID = undefined },
         ConfirmAsync: () => confirm(),
+        PromptAsync: (options: { initial: string }) => prompt(options),
       },
       System: { OpenExternal: (url: string) => urls.push(url), RandomId: () => crypto.randomUUID(), Now: () => 1_000 },
-      Toast: { Info() {}, Success() {}, Error() {} },
+      Toast: { Info() {}, Success() {}, Error(message: string) { errors.push(message) } },
       I18n: { Locale: () => ({ id: "en" }) },
     },
     CreateSignal: () => ({ Fire() {}, Version: () => 1 }),
     CreateEditor: () => ({ Focus() {}, Text: () => text, SetText: (value: string) => { text = value }, Version: () => 1 }),
-    AddDialog(spec: typeof dialog) { dialog = spec },
+    AddDialog(spec: DialogSpec) { dialogs.set(spec.id, spec) },
     AddSlot: (spec: typeof slot) => { slot = spec },
     AddPopover: (spec: typeof panel) => { panel = spec },
     AddCommand: (spec: typeof command) => { command = spec },
@@ -89,19 +131,70 @@ function mount(reply: (...call: Call) => unknown, request = async (...args: any[
   function flatten(node: Node): Node[] { return [node, ...(node.children ?? []).flatMap(flatten)] }
   function badge() { return slot.render(view, { sessionId: session.id, active: true }).children![0] }
   return {
-    calls, jobs, timers, urls,
+    calls, jobs, timers, urls, errors,
     input(value: string) { text = value },
-    dialog: () => dialogID ? flatten(dialog.render(view)) : undefined,
-    dismiss() { dialogID = undefined; dialog.onDismiss() },
+    dialog: () => dialogID ? flatten(dialogs.get(dialogID)!.render(view)) : undefined,
+    dismiss() {
+      const dialog = dialogID && dialogs.get(dialogID)
+      dialogID = undefined
+      if (dialog) dialog.onDismiss()
+    },
     emit: (name: string, data?: unknown) => events.get(name)!(data),
     route(next: typeof session) { session = next; events.get("route")!() },
     confirm(fn: () => Promise<boolean>) { confirm = fn },
-    badge, slot: () => slot, popover: () => popover, menu: () => menu,
+    prompt(fn: typeof prompt) { prompt = fn },
+    badge, slot: () => slot, popover: () => popover,
     setNarrow() { narrow = true },
     trigger: () => { expect(command.slash.name).toBe("codex"); return command.run() },
     nodes: () => flatten(panel.render(view)),
   }
 }
+
+test("Codex Usage header exports only checked accounts in one backup", async () => {
+  const rows = [
+    { ...account("Work", true), exportable: true },
+    { ...account("Old", false), state: "reconnect", exportable: true },
+    { ...account("Unreadable", false), exportable: false },
+    account("Unknown eligibility", false),
+  ]
+  const files: [string, string][] = []
+  const bundle = '[{"id":"Old"}]'
+  let rejected = false
+  const rune = mount((_id, method) => method === "exportAccounts"
+    ? rejected ? { ok: false, json: { type: "export_failed", data: { reason: "size" } } } : ok({ bundle })
+    : ok({ accounts: rows }),
+    undefined, ({ action, stdin }) => {
+      files.push([action, stdin])
+      return { ok: true, stdout: action === "pick" ? "/backup.json" : "" }
+    })
+  await rune.trigger()
+  expect(rune.nodes().some(node => node.text === "Add account")).toBe(false)
+  await rune.nodes().find(node => node.label === "Codex Usage actions")!.onPress!()
+  for (const action of ["Add account", "Import accounts", "Export all"]) {
+    expect(rune.nodes().some(node => node.label === action)).toBe(true)
+  }
+  await rune.nodes().find(node => node.label === "Export all")!.onPress!()
+  const checkbox = (text: string) => rune.dialog()!.find(node => node.text === text)
+  expect(checkbox("Work")?.checked).toBe(true)
+  expect(checkbox("Old")?.checked).toBe(true)
+  expect(checkbox("Unreadable")).toBeUndefined()
+  expect(checkbox("Unknown eligibility")).toBeUndefined()
+  checkbox("Work")!.onChange!({ checked: false })
+  checkbox("Old")!.onChange!({ checked: false })
+  expect(checkbox("Export")?.disabled).toBe(true)
+  checkbox("Old")!.onChange!({ checked: true })
+  await checkbox("Export")!.onPress!()
+  expect(rune.dialog()).toBeUndefined()
+  expect(rune.calls.filter(([, method]) => method === "exportAccounts").map(call => call[2])).toEqual([{ ids: ["Old"] }])
+  expect(files).toEqual([["pick", ""], ["write", bundle]])
+  rejected = true
+  await rune.trigger()
+  await rune.nodes().find(node => node.label === "Codex Usage actions")!.onPress!()
+  await rune.nodes().find(node => node.label === "Export all")!.onPress!()
+  await checkbox("Export")!.onPress!()
+  expect(rune.errors.at(-1)).toContain("exceed the backup size limit")
+  expect(files).toEqual([["pick", ""], ["write", bundle], ["pick", ""]])
+})
 
 test("Rune opens Codex Usage and switches accounts through the routed server", async () => {
   const a = account("Work", true)
@@ -120,16 +213,71 @@ test("Rune opens Codex Usage and switches accounts through the routed server", a
   expect(rune.popover()?.anchorKey).toBe(rune.badge().key)
   expect(rune.nodes().map(node => node.text)).toContain("72% remaining")
   await rune.nodes().find(node => node.key === "codex-toolkit-account-menu-Personal")!.onPress!()
-  expect(rune.menu()).toMatchObject({
-    anchorKey: "codex-toolkit-account-menu-Personal",
-    items: [{ id: "switch", title: "Switch to this account" }, { id: "export", title: "Export account" }],
-  })
+  const actions = rune.nodes()
+  for (const label of ["Switch to this account", "Export account", "Rename", "Remove"]) {
+    expect(actions.some(node => node.text === label)).toBe(true)
+  }
+  await actions.find(node => node.label === "Switch to this account")!.onPress!()
   expect(rune.calls).toContainEqual(["opencode-codex-toolkit.quota", "switchAccount", { id: "Personal" }, {
     server: "server-a", directory: "/a", timeout: 30,
   }])
   rune.setNarrow()
   await rune.trigger()
   expect(rune.popover()?.anchorKey).toBe("narrow-location")
+})
+
+test("Rune dismisses account actions on a second press or a press elsewhere in Codex Usage", async () => {
+  const saved = account("Work", false)
+  const rune = mount(() => ok({ accounts: [saved] }))
+  await rune.jobs[0]
+  await rune.trigger()
+  const pressMenu = () => rune.nodes().find(node => node.key === "codex-toolkit-account-menu-Work")!.onPress!()
+  const visible = () => rune.nodes().some(node => node.text === "Export account")
+  await pressMenu()
+  expect(visible()).toBe(true)
+  const dropdown = rune.nodes().find(node => node.key === "codex-toolkit-account-dropdown-Work")
+  expect(dropdown?.pin).toMatchObject({ right: 0 })
+  await pressMenu()
+  expect(visible()).toBe(false)
+  await pressMenu()
+  await rune.nodes()[0].onPress!()
+  expect(visible()).toBe(false)
+  expect(rune.popover()?.id).toBe("usage")
+})
+
+test("Rune renames and removes a saved sign-in that needs to reconnect", async () => {
+  const saved = { ...account("Work", true), state: "reconnect" }
+  let removed = false
+  const writes: unknown[][] = []
+  const rune = mount(() => ok({ accounts: removed ? [] : [saved] }), async (method, path, body, options) => {
+    writes.push([method, path, body, options])
+    if (method === "PATCH") saved.label = body.label
+    if (method === "DELETE") removed = true
+    return { ok: true }
+  })
+  await rune.jobs[0]
+  const menu = async (choice: string) => {
+    await rune.trigger()
+    await rune.nodes().find(node => node.key === "codex-toolkit-account-menu-Work")!.onPress!()
+    const options = rune.nodes()
+    expect(options.some(node => node.text === "Export account" || node.text === "Switch to this account")).toBe(false)
+    await options.find(node => node.label === choice)!.onPress!()
+  }
+  rune.prompt(async options => {
+    expect(options).toMatchObject({ initial: "Work" })
+    return "  Studio  "
+  })
+  await menu("Rename")
+  expect(writes).toEqual([["PATCH", "/api/credential/Work", { label: "Studio" },
+    { server: "server-a", directory: "/a", timeout: 30 }]])
+  expect(rune.badge().children?.[0].text).toContain("Studio")
+  await menu("Remove")
+  expect(writes).toHaveLength(1)
+  rune.confirm(async () => true)
+  await menu("Remove")
+  expect(writes[1]).toEqual(["DELETE", "/api/credential/Work", null, { server: "server-a", directory: "/a", timeout: 30 }])
+  await rune.trigger()
+  expect(rune.nodes().some(node => node.key === "codex-toolkit-account-menu-Work")).toBe(false)
 })
 
 test("Rune never replaces the routed badge with a late reply from another server", async () => {
@@ -242,7 +390,8 @@ test("Add account starts the routed browser method, retries a redirect and refre
     return { ok: completed }
   })
   await rune.trigger()
-  await rune.nodes().find(node => node.text === "Add account")!.onPress!()
+  await rune.nodes().find(node => node.label === "Codex Usage actions")!.onPress!()
+  await rune.nodes().find(node => node.label === "Add account")!.onPress!()
   expect(rune.urls).toEqual(["https://example.test/login"])
   expect(requests[0]).toEqual(["POST", "/api/integration/openai/connect/oauth", { methodID: "chatgpt-browser" },
     { server: "server-a", directory: "/a", timeout: 30 }])
