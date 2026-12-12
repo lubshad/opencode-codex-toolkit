@@ -18,10 +18,10 @@ function quotaWindows(account) {
   }
 }
 
-/** @param {import("../quota-rpc").QuotaAccount | undefined} [account] */
-function quotaBadge(account) {
+/** @param {import("../quota-rpc").QuotaAccount | undefined} [account] @param {boolean} [compact] */
+function quotaBadge(account, compact = false) {
   if (!account) return "Codex Usage"
-  const label = `Codex · ${account.label}`
+  const label = compact ? "Codex" : `Codex · ${account.label}`
   const window = account.windows.filter(window => remaining(window) !== null).sort((a, b) => a.minutes - b.minutes)[0]
   return window ? `${label} · ${windowDuration(window.minutes)} ${remaining(window)}%` : label
 }

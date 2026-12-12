@@ -88,7 +88,7 @@ module.exports = plugin.defineWindow(ctx => {
     }
     const key = JSON.stringify([target.serverId, target.directory])
     target.accounts = accountCache.get(key)
-    target.active = target.accounts?.find(account => account.active)
+    target.active = accountCache.getActive(target.serverId)
     target.runs = quotaPolling(() => refresh(target, { full: false }), {
       now: () => System.Now(), schedule: (fn, ms) => task.delay(ms / 1000, fn), cancel: timer => task.cancel(timer),
     })
@@ -97,10 +97,13 @@ module.exports = plugin.defineWindow(ctx => {
       target.active = snapshot.active
       target.accounts = snapshot.accounts
       target.error = snapshot.error
-      if (!snapshot.error && snapshot.accounts) accountCache.set(key, snapshot.accounts)
+      if (!snapshot.error) {
+        accountCache.setActive(target.serverId, snapshot.active)
+        if (snapshot.accounts) accountCache.set(key, snapshot.accounts)
+      }
       target.runs.observed(Math.max(1000, snapshot.refreshAfterMs ?? 60_000))
       changed.Fire()
-    }, target.accounts)
+    }, { accounts: target.accounts, active: target.active })
     changed.Fire()
     if (Server.IsLive() && session.busy && session.providerId === "openai") {
       target.runs.observed(1000)
@@ -180,16 +183,25 @@ module.exports = plugin.defineWindow(ctx => {
   ctx.AddSlot({
     id: "badge", at: "session.header", order: 9,
     render(view, props) {
-      if (!props.active || !scope || scope.id !== props.sessionId) return null
-      const target = scope
+      if (!props.active) return null
+      const session = Sessions.Routed()
+      if (!session || session.id !== props.sessionId) return null
+      // The new header can render before RoutedChanged installs its scope.
+      const target = scope?.id === session.id && scope.serverId === session.serverId &&
+        scope.directory === session.directory ? scope : undefined
+      const active = target ? target.active : accountCache.getActive(session.serverId)
       const expanded = Popover.IsOpen("usage")
-      return view.Memo(badgeKey, `${changed.Version()}:${Boolean(props.compact)}:${expanded}`, () => {
-        const text = props.compact ? title : quotaBadge(target.active)
+      const version = JSON.stringify([session.serverId, session.id, changed.Version(), !!props.compact, expanded])
+      return view.Memo(badgeKey, version, () => {
+        const text = quotaBadge(active, props.compact)
         // Rune assigns the slot root its own key; keep the anchor on a child.
         return ui.row({ shrink: true }, [ui.row({
-          key: badgeKey, label: `Show Codex usage: ${text}`, role: "button", focusable: true,
+          key: badgeKey, label: `Show Codex usage: ${quotaBadge(active)}`, role: "button", focusable: true,
           h: 26, px: 6, gap: 4, align: "center", maxW: 300, shrink: true, radius: 4,
-          fill: expanded ? "surface-hover" : undefined, hover: "surface-hover", onPress: () => toggle(target),
+          fill: expanded ? "surface-hover" : undefined, hover: "surface-hover", onPress: () => {
+            if (scope?.id === session.id && scope.serverId === session.serverId && scope.directory === session.directory)
+              return toggle(scope)
+          },
         }, [ui.text(text, { size: 13, truncate: true, shrink: true }), ui.text("▾", { size: 10 })])])
       })
     },

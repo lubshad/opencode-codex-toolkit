@@ -129,7 +129,7 @@ function mount(reply: (...call: Call) => unknown, request = async (...args: any[
     Disposing: signal("dispose"),
   })
   function flatten(node: Node): Node[] { return [node, ...(node.children ?? []).flatMap(flatten)] }
-  function badge() { return slot.render(view, { sessionId: session.id, active: true }).children![0] }
+  function badge(compact = false) { return slot.render(view, { sessionId: session.id, active: true, compact }).children![0] }
   return {
     calls, jobs, timers, urls, errors,
     input(value: string) { text = value },
@@ -140,7 +140,7 @@ function mount(reply: (...call: Call) => unknown, request = async (...args: any[
       if (dialog) dialog.onDismiss()
     },
     emit: (name: string, data?: unknown) => events.get(name)!(data),
-    route(next: typeof session) { session = next; events.get("route")!() },
+    route(next: typeof session, beforeEvent?: () => void) { session = next; beforeEvent?.(); events.get("route")!() },
     confirm(fn: () => Promise<boolean>) { confirm = fn },
     prompt(fn: typeof prompt) { prompt = fn },
     badge, slot: () => slot, popover: () => popover,
@@ -310,6 +310,41 @@ test("Rune renders basic limits while reset-credit expiry is still loading", asy
   details.resolve(ok({ accounts: [{ ...account("Work", true), resetCredits: 2 }] }))
   await opening
   expect(rune.nodes().map(node => node.text)).toContain("Reset credits: 2")
+})
+
+test("Rune keeps the percentage in compact tab headers", async () => {
+  const rune = mount(() => ok({ accounts: [account("Work", true)] }))
+  await rune.jobs[0]
+  expect(rune.badge(true)?.children?.[0].text).toContain("5h 72%")
+  expect(rune.badge(true)?.label).toContain("Work")
+})
+
+test("Rune renders the cached percentage before the tab change event reaches the plugin", async () => {
+  const rune = mount(() => ok({ accounts: [account("Work", true)] }))
+  await rune.jobs[0]
+  rune.route({ id: "session-b", serverId: "server-a", directory: "/a" }, () => {
+    expect(rune.badge()?.label).toContain("5h 72%")
+  })
+  await rune.jobs[1]
+})
+
+test("Rune keeps the Codex header reading when switching to a new workspace on the same server", async () => {
+  const next = Promise.withResolvers<unknown>()
+  const rune = mount((_id, _method, _input, { directory, server }) => {
+    if (server !== "server-a") return ok({ accounts: [] })
+    return directory === "/a" ? ok({ accounts: [account("Work", true)] }) : next.promise
+  })
+  await rune.jobs[0]
+  rune.route({ id: "session-b", serverId: "server-a", directory: "/b" })
+  expect(rune.badge().label).toBe("Show Codex usage: Codex · Work · 5h 72%")
+  expect(rune.nodes().map(node => node.text)).not.toContain("Work")
+
+  next.resolve(ok({ accounts: [{ ...account("Work", true), windows: [{ minutes: 300, remaining: 64, reset: null }] }] }))
+  await rune.jobs[1]
+  expect(rune.badge().label).toBe("Show Codex usage: Codex · Work · 5h 64%")
+  rune.route({ id: "session-c", serverId: "server-b", directory: "/b" })
+  expect(rune.badge().label).toBe("Show Codex usage: Codex Usage")
+  await rune.jobs[2]
 })
 
 test("Rune reuses limits across sessions in the same workspace and keeps them after a refresh failure", async () => {

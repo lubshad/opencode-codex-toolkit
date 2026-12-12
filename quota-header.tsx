@@ -82,7 +82,7 @@ export default Plugin.define({
         const [pending, setPending] = createSignal<{ creditID?: string; switchID?: string }>()
         const [feedback, setFeedback] = createSignal<Record<string, string | undefined>>({})
         const [transferStatus, setTransferStatus] = createSignal("")
-        const [activeAccount, setActiveAccount] = createSignal<QuotaAccount>()
+        const [activeAccount, setActiveAccount] = createSignal(accountCache.getActive(input.session.server.id))
         const badge = () => quotaBadge(activeAccount())
 
         type RefreshOptions = { includeCreditExpiry?: boolean }
@@ -97,12 +97,13 @@ export default Plugin.define({
           const { client, data } = server
           const key = JSON.stringify([server.id, directory])
           const cached = accountCache.get(key)
+          const cachedActive = accountCache.getActive(server.id)
           const scope = { refresh, refreshMenu: () => quotas.refreshMenu(), owner: getOwner()! }
           current = scope
           setAccounts(cached ? structuredClone(cached) : [])
           setPending(undefined)
           setFeedback({})
-          setActiveAccount(cached?.find(account => account.active))
+          setActiveAccount(cachedActive)
           setLoaded(cached !== undefined)
           setLoadError(false)
           const lifetime = new AbortController()
@@ -110,6 +111,7 @@ export default Plugin.define({
             activeOnly: input.activeOnly, includeCreditExpiry: input.includeCreditExpiry,
           }, { signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(30_000)]) }) as Promise<QuotaStatus>, snapshot => {
             setActiveAccount(snapshot.active)
+            if (!snapshot.error) accountCache.setActive(server.id, snapshot.active)
             if (snapshot.accounts) {
               if (!snapshot.error) accountCache.set(key, snapshot.accounts)
               // Solid reconciles store objects in place; keep the cached rows independent.
@@ -118,7 +120,7 @@ export default Plugin.define({
             }
             setLoadError(snapshot.error)
             runs.observed(snapshot.refreshAfterMs)
-          }, cached)
+          }, { accounts: cached, active: cachedActive })
           onCleanup(data.on("credential.switched", event => {
             if (event.data.integrationID === "openai") void refresh(true)
           }))
