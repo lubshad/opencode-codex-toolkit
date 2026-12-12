@@ -5,6 +5,8 @@
 function quotaAccountCache() {
   /** @type {Map<string, Account[]>} */
   const accounts = new Map()
+  /** @type {Map<string, Account>} */
+  const activeAccounts = new Map()
   return {
     /** @param {string} key */
     get(key) { return accounts.get(key) },
@@ -14,6 +16,14 @@ function quotaAccountCache() {
       accounts.set(key, rows)
       if (accounts.size > 20) accounts.delete(accounts.keys().next().value)
     },
+    /** @param {string} serverID */
+    getActive(serverID) { return activeAccounts.get(serverID) },
+    /** @param {string} serverID @param {Account | undefined} active */
+    setActive(serverID, active) {
+      activeAccounts.delete(serverID)
+      if (active) activeAccounts.set(serverID, active)
+      if (activeAccounts.size > 20) activeAccounts.delete(activeAccounts.keys().next().value)
+    },
   }
 }
 
@@ -21,11 +31,11 @@ function quotaAccountCache() {
  * Owns reply precedence and retains full account details across active-only reads.
  * @param {(options: {activeOnly: boolean, includeCreditExpiry: boolean, signal?: AbortSignal}) => Promise<import("../quota-rpc").QuotaStatus>} request
  * @param {(snapshot: Snapshot) => void} publish
- * @param {Account[]} [cachedAccounts]
+ * @param {Pick<Snapshot, "active" | "accounts">} [cached]
  */
-function quotaRefresh(request, publish, cachedAccounts) {
+function quotaRefresh(request, publish, cached) {
   /** @type {Snapshot} */
-  let snapshot = { accounts: cachedAccounts, active: cachedAccounts?.find(account => account.active), error: false }
+  let snapshot = { accounts: cached?.accounts, active: cached?.active, error: false }
   /** @type {{activeOnly: boolean, includeCreditExpiry: boolean, signal?: AbortSignal, result: Promise<Snapshot>} | undefined} */
   let latest
   let pending = false
