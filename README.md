@@ -32,7 +32,7 @@ OpenCode resolves the package from npm. One entry loads the server, Electron, an
 - **Desktop (Electron):** Open the **Codex Usage** badge in the session header.
 - **Desktop (Rune):** Install the [native companion](#opencode-rune), then open the **Codex Usage** badge or run **`/codex`** in a session.
 
-In any of these interfaces, open **⋯ → Add account** if you need a compatible sign-in. Use **Codex browser (legacy)** (`chatgpt-browser`), not an OpenAI API key, device-code sign-in, or token-sharing sign-in.
+Open **⋯ → Add account** if you need a compatible sign-in. In Rune and Electron Desktop, **Add account** is shown directly when no accounts are saved. Use **Codex browser (legacy)** (`chatgpt-browser`), not an OpenAI API key, device-code sign-in, or token-sharing sign-in.
 
 ## OpenCode Rune
 
@@ -90,7 +90,7 @@ Details show 5h and weekly **remaining** bars, local reset times, last check, cr
 
 In the picker, click **⋯ Actions** or press **Ctrl+G** for **Add account**, **Import accounts**, and **Export all**. For remote browser sign-in, paste the full redirect URL. If a paste is rejected while authorization is pending, correct it in the same attempt.
 
-**Import:** Browse folders on the machine running the TUI and press **Enter** on each `.json` file to check it. Choose **Import selected files** when ready. Type to filter, use `../` to go up, or press **Esc** to cancel.
+**Import:** Browse folders on the machine running the TUI, press **Enter** on one `.json` backup, then choose **Import** to confirm the filename. A backup can contain multiple accounts. Type to filter, use `../` to go up, or press **Esc** to cancel.
 
 **Export:** Choose **Export account** in the account details, or choose **Export all** and uncheck any accounts you want to leave out. Browse to the destination folder and choose **Save here**. Press **Enter** to accept the suggested filename or enter a different one. If the file already exists, choose another name.
 
@@ -157,7 +157,7 @@ Without `path`, the output is saved under `~/.local/share/opencode/disk-tmp/open
 | Symptom | What to check |
 | --- | --- |
 | No badge or `/codex` command | Check the package on the connected server. For Rune, also check that the native companion is installed and enabled in **Settings → Extensions → Plugins**. |
-| **No saved ChatGPT accounts** | Choose **⋯ → Add account** in Codex Usage. |
+| **No saved ChatGPT accounts** | In Rune and Electron Desktop, choose **Add account** or **Import accounts** directly in Codex Usage. In the TUI, open **⋯ Actions**. |
 | **Codex limits unavailable** | Confirm the connected OpenCode server loads the plugin. If only one account fails verification, retry or reconnect that account. |
 | Browser callback cannot reach the server | In the sign-in dialog, expand **Signing in from another device?** and submit the redirect URL before the sign-in expires. |
 | Account shows **Reconnect** | Sign in with Codex browser (legacy). Other methods cannot supply all plugin features. A compatible sign-in can also show this action if usage verification fails. |

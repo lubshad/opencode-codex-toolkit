@@ -12,14 +12,49 @@ test("import picker browses up and down and only offers JSON files", async () =>
   const dir = await mkdtemp(join(tmpdir(), "codex-picker-"))
   try {
     await Promise.all(["account.JSON", "second.json", "other.txt"].map(name => writeFile(join(dir, name), "")))
-    const steps = ["[ ] account.JSON", "../", `${basename(dir)}/`, "[ ] second.json", "Import selected files (2)"]
+    const steps = ["../", `${basename(dir)}/`, "account.JSON"]
     const ctx = { ui: { dialog: { select: async ({ options }: { options: { title: string; value: string }[] }) => {
-      assert.ok(!options.some(o => o.title === "other.txt"))
+      assert.ok(!options.some(o => o.title === "other.txt" || o.title.startsWith("Import selected files")))
       const step = steps.shift()
       return options.find(o => o.title === step)!.value
     } } } } as unknown as Plugin.Context
-    assert.deepEqual(await browseBackup(ctx, "import", new AbortController().signal, dir), [join(dir, "account.JSON"), join(dir, "second.json")])
+    assert.equal(await browseBackup(ctx, "import", new AbortController().signal, dir), join(dir, "account.JSON"))
   } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+test("TUI imports one backup only after the filename is confirmed", async () => {
+  const directory = await mkdtemp(join(homedir(), ".codex-import-test-"))
+  try {
+    await writeFile(join(directory, "backup.json"), JSON.stringify([{
+      id: "work", integrationID: "openai", label: "Work", active: true,
+      value: { type: "oauth", methodID: "chatgpt-browser", access: "fixture", refresh: "fixture", expires: 1 },
+    }]))
+    for (const confirmed of [false, true]) {
+      const steps = [`${basename(directory)}/`, "backup.json"]
+      const saved: string[] = []
+      const ctx = { client: {
+        rpc: () => ({ accounts: async () => [] }),
+        credential: {
+          create: async ({ id }: { id: string }) => { saved.push(id); return { id } },
+          update: async () => {},
+          activate: async () => {},
+        },
+      }, ui: { dialog: {
+        select: async ({ options }: { options: { title: string; value: string }[] }) => {
+          const step = steps.shift()
+          return options.find(option => option.title === step)!.value
+        },
+        confirm: async ({ title }: { title: string }) => {
+          assert.equal(title, "Import backup.json?")
+          assert.deepEqual(saved, [])
+          return confirmed
+        },
+      } } } as unknown as Plugin.Context
+      const outcome = await accountActions(ctx, new AbortController().signal)("Import accounts")
+      assert.deepEqual(saved, confirmed ? ["work"] : [])
+      assert.equal(outcome && typeof outcome !== "string" && outcome.saved, confirmed ? 1 : undefined)
+    }
+  } finally { await rm(directory, { recursive: true, force: true }) }
 })
 
 test("TUI bulk export starts with all eligible accounts checked and saves only the selected IDs", async () => {
