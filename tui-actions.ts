@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin/tui"
 import { spawn } from "node:child_process"
 import { redeemResetCredit, replaceSignIn } from "./account-operations"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import { browseBackup } from "./tui-file-picker"
 import { beginBrowserSignIn } from "./browser-sign-in"
 import { checkTransferTransport, exportBackup, importBackups } from "./account-transfer-client"
@@ -73,9 +73,15 @@ export function accountActions(ctx: Plugin.Context, signal: AbortSignal) {
     }
     if (action === "Add account" || action === "Reconnect") return signIn(ctx, signal, account)
     if (action === "Import accounts") {
-      const paths = await browseBackup(ctx, "import", signal)
-      if (!paths) return
-      return importBackups(client, paths, signal)
+      const path = await browseBackup(ctx, "import", signal)
+      if (!path) return
+      const confirmed = await dialog.confirm({
+        title: `Import ${basename(path)}?`,
+        message: "Import the saved accounts from this backup into the connected OpenCode server.",
+        label: { confirm: "Import", cancel: "Cancel" },
+      })
+      if (!confirmed || signal.aborted) return
+      return importBackups(client, [path], signal)
     }
     if (action === "Export account" || action === "Export all") {
       const selection = action === "Export all" ? await selectExport(ctx, accounts, signal) : account?.id

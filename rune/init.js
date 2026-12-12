@@ -197,7 +197,8 @@ module.exports = plugin.defineWindow(ctx => {
       return view.Memo("codex-usage-body", `${changed.Version()}:${live}:${writable}:${I18n.Locale().id}`, () => {
         const busy = !writable || !!target.pending
         const actionsDisabled = busy || target.error
-        const usageMenuOpen = target.openMenu === usageMenu
+        const empty = live && !target.error && target.accounts?.length === 0
+        const usageMenuOpen = !empty && target.openMenu === usageMenu
         const exportable = live && !target.error
           ? (target.accounts ?? []).filter(account => account.exportable) : []
         const option = (menu, text, run, disabled = actionsDisabled) => ui.row({
@@ -217,7 +218,7 @@ module.exports = plugin.defineWindow(ctx => {
         const children = [
           ui.row({ w: "full", justify: "between", align: "center", gap: 6, raise: usageMenuOpen }, [
             ui.text(title, { size: 14, weight: "semibold" }),
-            ui.row({ align: "center", raise: usageMenuOpen }, [
+            ...(!empty ? [ui.row({ align: "center", raise: usageMenuOpen }, [
               ui.button({ key: "codex-usage-menu", text: "⋯", label: "Codex Usage actions", size: "small",
                 variant: "ghost", pressed: usageMenuOpen,
                 onPress: () => setMenu(target, usageMenuOpen ? undefined : usageMenu) }),
@@ -226,14 +227,20 @@ module.exports = plugin.defineWindow(ctx => {
                 option(usageMenu, "Import accounts", () => transfer(target), busy),
                 option(usageMenu, "Export all", () => selectExport(target, exportable), busy || !exportable.length),
               ])] : []),
-            ]),
+            ])] : []),
           ]),
         ]
         if (!live || target.error) {
           children.push(ui.text(live ? "Codex limits unavailable. Check that the toolkit server plugin is installed."
             : "Connect to an OpenCode server to see Codex limits.", { color: "text-weak", wrap: true }))
-        } else if (!target.accounts?.length) {
-          children.push(ui.text(target.accounts ? "No saved ChatGPT accounts" : "Loading Codex limits…", { color: "text-weak" }))
+        } else if (empty) {
+          children.push(ui.text("No saved ChatGPT accounts", { color: "text-weak" }))
+          children.push(ui.row({ gap: 8, wrap: true }, [
+            ui.button({ text: "Add account", disabled: busy, onPress: () => connect(target) }),
+            ui.button({ text: "Import accounts", disabled: busy, onPress: () => transfer(target) }),
+          ]))
+        } else if (!target.accounts) {
+          children.push(ui.text("Loading Codex limits…", { color: "text-weak" }))
         }
         const now = System.Now()
         for (const account of live ? target.accounts ?? [] : []) {

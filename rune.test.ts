@@ -390,8 +390,10 @@ test("Add account starts the routed browser method, retries a redirect and refre
     return { ok: completed }
   })
   await rune.trigger()
-  await rune.nodes().find(node => node.label === "Codex Usage actions")!.onPress!()
-  await rune.nodes().find(node => node.label === "Add account")!.onPress!()
+  const nodes = rune.nodes()
+  expect(nodes.some(node => node.label === "Codex Usage actions" || node.label === "Export all")).toBe(false)
+  expect(nodes.find(node => node.text === "Import accounts")?.disabled).toBe(false)
+  await nodes.find(node => node.text === "Add account")!.onPress!()
   expect(rune.urls).toEqual(["https://example.test/login"])
   expect(requests[0]).toEqual(["POST", "/api/integration/openai/connect/oauth", { methodID: "chatgpt-browser" },
     { server: "server-a", directory: "/a", timeout: 30 }])

@@ -48,6 +48,13 @@
   margin-top: 12px;
 }
 
+.codex-usage-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
 .codex-usage-account {
   display: grid;
   justify-items: start;

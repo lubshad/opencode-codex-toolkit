@@ -52,6 +52,7 @@ const outcomes: Record<string, string> = {
   noCredit: "No reset credit available.",
   alreadyRedeemed: "Reset credit already redeemed.",
 }
+const noAccounts = "No saved ChatGPT accounts"
 
 export default Plugin.define({
   main: setupAccountTransferDesktop,
@@ -67,6 +68,7 @@ export default Plugin.define({
         let popoverRevision = 0
         const [accounts, setAccounts] = createStore<QuotaAccount[]>([])
         const [status, setStatus] = createSignal("Loading Codex limits…")
+        const empty = () => status() === noAccounts
         const [pending, setPending] = createSignal<{ creditID?: string; switchID?: string }>()
         const [feedback, setFeedback] = createSignal<Record<string, string | undefined>>({})
         const [transferStatus, setTransferStatus] = createSignal("")
@@ -91,7 +93,7 @@ export default Plugin.define({
           }) as Promise<QuotaStatus>, snapshot => {
             setActiveAccount(snapshot.active)
             if (snapshot.accounts) setAccounts(reconcile(snapshot.accounts))
-            setStatus(snapshot.error ? "Codex limits unavailable" : snapshot.accounts?.length ? "" : "No saved ChatGPT accounts")
+            setStatus(snapshot.error ? "Codex limits unavailable" : snapshot.accounts?.length ? "" : noAccounts)
             runs.observed(snapshot.refreshAfterMs)
           })
           onCleanup(data.on("credential.switched", event => {
@@ -483,23 +485,25 @@ export default Plugin.define({
               on:beforetoggle={onPopoverToggle} on:pointerdown={dismissAccountMenu}>
               <header class="codex-usage-row">
                 <h2>Codex Usage</h2>
-                <details name={accountMenuGroup} class="codex-usage-account-menu codex-usage-header-menu">
-                  <summary aria-label="Codex Usage actions">⋯</summary>
-                  <div class="codex-usage-menu-items">
-                    <ui.Button variant="ghost" size="small" disabled={!!pending()} onClick={event => {
-                      closeAccountMenu(event)
-                      startLogin()
-                    }}>Add account</ui.Button>
-                    <ui.Button variant="ghost" size="small" disabled={!!pending()} onClick={event => {
-                      closeAccountMenu(event)
-                      void transferAccount()
-                    }}>Import accounts</ui.Button>
-                    <ui.Button variant="ghost" size="small" disabled={!!pending() || !exportable().length} onClick={event => {
-                      closeAccountMenu(event)
-                      selectExport()
-                    }}>Export all</ui.Button>
-                  </div>
-                </details>
+                <Show when={!empty()}>
+                  <details name={accountMenuGroup} class="codex-usage-account-menu codex-usage-header-menu">
+                    <summary aria-label="Codex Usage actions">⋯</summary>
+                    <div class="codex-usage-menu-items">
+                      <ui.Button variant="ghost" size="small" disabled={!!pending()} onClick={event => {
+                        closeAccountMenu(event)
+                        startLogin()
+                      }}>Add account</ui.Button>
+                      <ui.Button variant="ghost" size="small" disabled={!!pending()} onClick={event => {
+                        closeAccountMenu(event)
+                        void transferAccount()
+                      }}>Import accounts</ui.Button>
+                      <ui.Button variant="ghost" size="small" disabled={!!pending() || !exportable().length} onClick={event => {
+                        closeAccountMenu(event)
+                        selectExport()
+                      }}>Export all</ui.Button>
+                    </div>
+                  </details>
+                </Show>
               </header>
               <Show when={transferStatus()}><p role="status">{transferStatus()}</p></Show>
               <For each={accounts}>
@@ -582,6 +586,12 @@ export default Plugin.define({
                 <div class="codex-usage-status" role="status">
                   <Show when={status() === "Loading Codex limits…"}><ui.Loader size="small" /></Show>
                   {status()}
+                </div>
+              </Show>
+              <Show when={empty()}>
+                <div class="codex-usage-empty-actions">
+                  <ui.Button variant="submit" size="small" disabled={!!pending()} onClick={() => startLogin()}>Add account</ui.Button>
+                  <ui.Button size="small" disabled={!!pending()} onClick={() => void transferAccount()}>Import accounts</ui.Button>
                 </div>
               </Show>
             </section>
