@@ -292,6 +292,56 @@ test("Rune never replaces the routed badge with a late reply from another server
   expect(rune.badge().children?.[0].text).toContain("New")
 })
 
+test("Rune renders basic limits while reset-credit expiry is still loading", async () => {
+  const basic = Promise.withResolvers<unknown>()
+  const details = Promise.withResolvers<unknown>()
+  const detailsStarted = Promise.withResolvers<void>()
+  const rune = mount((_id, _method, input) => {
+    if (!input.includeCreditExpiry) return basic.promise
+    detailsStarted.resolve()
+    return details.promise
+  })
+  const opening = rune.trigger()
+  expect(rune.nodes().map(node => node.text)).toContain("Loading Codex limits…")
+  basic.resolve(ok({ accounts: [account("Work", true)] }))
+  await detailsStarted.promise
+  expect(rune.nodes().map(node => node.text)).toContain("72% remaining")
+  expect(rune.calls.map(([, , input]) => input.includeCreditExpiry)).toEqual([false, true])
+  details.resolve(ok({ accounts: [{ ...account("Work", true), resetCredits: 2 }] }))
+  await opening
+  expect(rune.nodes().map(node => node.text)).toContain("Reset credits: 2")
+})
+
+test("Rune reuses limits across sessions in the same workspace and keeps them after a refresh failure", async () => {
+  const refresh = Promise.withResolvers<unknown>()
+  let initial = true
+  const saved = ok({ accounts: [account("Work", true)] })
+  const empty = ok({ accounts: [] })
+  let reading: unknown = refresh.promise
+  const rune = mount((_id, _method, _input, { directory, server }) => {
+    if (directory !== "/a" || server !== "server-a") return empty
+    return initial ? saved : reading
+  })
+  await rune.jobs[0]
+  initial = false
+  rune.route({ id: "session-b", serverId: "server-a", directory: "/a" })
+  const opening = rune.trigger()
+  expect(rune.nodes().map(node => node.text)).toContain("72% remaining")
+  refresh.resolve({ ok: false })
+  await opening
+  expect(rune.nodes().map(node => node.text)).toContain("Could not refresh Codex limits. Showing last checked values.")
+  expect(rune.nodes().map(node => node.text)).toContain("72% remaining")
+  reading = ok({ accounts: [{ ...account("Work", true), resetCredits: 0 }] })
+  await rune.nodes().find(node => node.text === "Retry")!.onPress!()
+  expect(rune.nodes().map(node => node.text)).toContain("Reset credits: 0")
+  expect(rune.nodes().map(node => node.text)).not.toContain("Retry")
+  rune.route({ id: "session-c", serverId: "server-a", directory: "/b" })
+  expect(rune.nodes().map(node => node.text)).not.toContain("Work")
+  rune.route({ id: "session-d", serverId: "server-b", directory: "/a" })
+  expect(rune.nodes().map(node => node.text)).not.toContain("Work")
+  await Promise.all(rune.jobs)
+})
+
 test("Rune confirms credit redemption and reuses the key when a reply is lost", async () => {
   const rune = mount((_id, method) => method === "status"
     ? ok({ accounts: [account("Work", true)] })
@@ -365,7 +415,10 @@ test("Rune cancels an active quota poll after the routed OpenAI run finishes", a
   const rune = mount(() => ok({ accounts: [account("Work", true)], refreshAfterMs: 5000 }))
   await rune.jobs[0]
   await rune.trigger()
-  expect(rune.calls[1][2]).toEqual({ activeOnly: false, includeCreditExpiry: true })
+  expect(rune.calls.slice(1).map(call => call[2])).toEqual([
+    { activeOnly: false, includeCreditExpiry: false },
+    { activeOnly: false, includeCreditExpiry: true },
+  ])
   rune.emit("session.step.started", {
     serverId: "server-a", data: { sessionID: "session-a", model: { providerID: "openai" } },
   })
@@ -374,8 +427,8 @@ test("Rune cancels an active quota poll after the routed OpenAI run finishes", a
     serverId: "server-a", data: { data: { sessionID: "session-a" } },
   })
   expect(rune.timers.size).toBe(0)
-  expect(rune.calls).toHaveLength(3)
-  expect(rune.calls[2][2]).toEqual({ activeOnly: true, includeCreditExpiry: false })
+  expect(rune.calls).toHaveLength(4)
+  expect(rune.calls[3][2]).toEqual({ activeOnly: true, includeCreditExpiry: false })
 })
 
 test("Add account starts the routed browser method, retries a redirect and refreshes after success", async () => {

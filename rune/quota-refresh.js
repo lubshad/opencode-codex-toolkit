@@ -2,15 +2,31 @@
 /** @typedef {{activeOnly?: boolean, includeCreditExpiry?: boolean, force?: boolean, signal?: AbortSignal}} RefreshOptions */
 /** @typedef {{accounts: Account[] | undefined, active: Account | undefined, error: boolean, refreshAfterMs?: number}} Snapshot */
 
+function quotaAccountCache() {
+  /** @type {Map<string, Account[]>} */
+  const accounts = new Map()
+  return {
+    /** @param {string} key */
+    get(key) { return accounts.get(key) },
+    /** @param {string} key @param {Account[]} rows */
+    set(key, rows) {
+      accounts.delete(key)
+      accounts.set(key, rows)
+      if (accounts.size > 20) accounts.delete(accounts.keys().next().value)
+    },
+  }
+}
+
 /**
  * Owns reply precedence and retains full account details across active-only reads.
  * @param {(options: {activeOnly: boolean, includeCreditExpiry: boolean, signal?: AbortSignal}) => Promise<import("../quota-rpc").QuotaStatus>} request
  * @param {(snapshot: Snapshot) => void} publish
+ * @param {Account[]} [cachedAccounts]
  */
-function quotaRefresh(request, publish) {
+function quotaRefresh(request, publish, cachedAccounts) {
   /** @type {Snapshot} */
-  let snapshot = { accounts: undefined, active: undefined, error: false }
-  /** @type {{activeOnly: boolean, includeCreditExpiry: boolean, result: Promise<Snapshot>} | undefined} */
+  let snapshot = { accounts: cachedAccounts, active: cachedAccounts?.find(account => account.active), error: false }
+  /** @type {{activeOnly: boolean, includeCreditExpiry: boolean, signal?: AbortSignal, result: Promise<Snapshot>} | undefined} */
   let latest
   let pending = false
   let disposed = false
@@ -32,14 +48,18 @@ function quotaRefresh(request, publish) {
   async function refresh({ activeOnly = false, includeCreditExpiry = false, force = false, signal } = {}) {
     if (disposed) return snapshot
     signal?.throwIfAborted()
-    if (!force && pending && activeOnly) return snapshot
+    if (!force && pending) {
+      if (activeOnly) return snapshot
+      if (!signal && latest && !latest.signal && !latest.activeOnly &&
+        latest.includeCreditExpiry === includeCreditExpiry) return latest.result
+    }
     // A forced badge refresh (e.g. account switched) supersedes an in-flight full read
     // with another full read so the caller always gets a coherent account list.
-    if (pending && latest && !latest.activeOnly) {
+    if (activeOnly && pending && latest && !latest.activeOnly) {
       activeOnly = false
       includeCreditExpiry ||= latest.includeCreditExpiry
     }
-    const job = { activeOnly, includeCreditExpiry, result: Promise.resolve(snapshot) }
+    const job = { activeOnly, includeCreditExpiry, signal, result: Promise.resolve(snapshot) }
     latest = job
     pending = true
     job.result = read()
@@ -75,6 +95,13 @@ function quotaRefresh(request, publish) {
 
   return {
     refresh,
+    async refreshMenu(force = false) {
+      if (!force && pending && latest?.includeCreditExpiry && !latest.activeOnly) return latest.result
+      const basic = await refresh({ force })
+      if (basic.error || !basic.accounts?.some(account =>
+        account.state === "ready" && account.resetCredits > 0 && account.creditExpiry == null)) return basic
+      return refresh({ includeCreditExpiry: true })
+    },
     refreshBadge: (force = false) => refresh({ activeOnly: true, force }),
     dispose() { disposed = true },
   }
@@ -148,4 +175,4 @@ function quotaPolling(refresh, clock) {
   }
 }
 
-module.exports = { quotaRefresh, quotaPolling }
+module.exports = { quotaAccountCache, quotaRefresh, quotaPolling }

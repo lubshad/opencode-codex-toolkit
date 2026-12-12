@@ -25,6 +25,30 @@ test("quota badges choose a known short reading; an unavailable snapshot clears 
   assert.equal(row.creditExpiry, undefined)
 })
 
+test("a menu refresh after an account action publishes new limits before an older expiry check finishes", async () => {
+  const expiryStarted = Promise.withResolvers<void>()
+  const expiry = Promise.withResolvers<{ accounts: QuotaAccount[]; codexAvailable: boolean }>()
+  const published: (number | null | undefined)[] = []
+  let current = account
+  const quotas = quotaRefresh(async ({ includeCreditExpiry }) => {
+    if (!includeCreditExpiry) return { accounts: [current], codexAvailable: true }
+    expiryStarted.resolve()
+    return expiry.promise
+  }, snapshot => published.push(snapshot.accounts?.[0].resetCredits))
+
+  const opening = quotas.refreshMenu()
+  await expiryStarted.promise
+  assert.deepEqual(published, [1])
+
+  current = { ...account, resetCredits: 0 }
+  await quotas.refreshMenu(true)
+  assert.deepEqual(published, [1, 0])
+
+  expiry.resolve({ accounts: [{ ...account, creditExpiry: 99 }], codexAvailable: true })
+  assert.equal((await opening).accounts?.[0].resetCredits, 0)
+  assert.deepEqual(published, [1, 0])
+})
+
 test("a corrected redirect uses the same terminal attempt; dismissing a pending attempt cancels it", async () => {
   for (const dismiss of [false, true]) {
     const inputs = ["bad", dismiss ? undefined : "correct"]
