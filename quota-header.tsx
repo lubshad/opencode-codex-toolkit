@@ -7,7 +7,7 @@ import { exportErrors } from "./export-errors"
 import { accountImportMessage } from "./account-workflows"
 import { watchQuotaRuns } from "./quota-run-refresh"
 import { quotaBadge, quotaWindows, remaining as quotaRemaining, resetTime } from "./rune/quota-display.js"
-import { quotaRefresh } from "./rune/quota-refresh.js"
+import { quotaAccountCache, quotaRefresh } from "./rune/quota-refresh.js"
 import { beginBrowserSignIn } from "./browser-sign-in"
 import { quotaRpc, type QuotaAccount, type QuotaStatus, type ResetWindow } from "./quota-rpc"
 import styles from "./quota-header.css?inline"
@@ -53,11 +53,13 @@ const outcomes: Record<string, string> = {
   alreadyRedeemed: "Reset credit already redeemed.",
 }
 const noAccounts = "No saved ChatGPT accounts"
+const loadingLimits = "Loading Codex limits…"
 
 export default Plugin.define({
   main: setupAccountTransferDesktop,
   setup(ctx) {
     const ui = ctx.ui
+    const accountCache = quotaAccountCache()
     ctx.add(Style, styles)
     ctx.add(Slot, {
       at: "session.header",
@@ -67,8 +69,16 @@ export default Plugin.define({
         const accountMenuGroup = `codex-account-${crypto.randomUUID()}`
         let popoverRevision = 0
         const [accounts, setAccounts] = createStore<QuotaAccount[]>([])
-        const [status, setStatus] = createSignal("Loading Codex limits…")
-        const empty = () => status() === noAccounts
+        const [loaded, setLoaded] = createSignal(false)
+        const [loadError, setLoadError] = createSignal(false)
+        const empty = () => loaded() && accounts.length === 0
+        const status = () => {
+          if (loadError()) return loaded()
+            ? "Could not refresh Codex limits. Showing last checked values."
+            : "Codex limits unavailable"
+          if (!loaded()) return loadingLimits
+          if (empty()) return noAccounts
+        }
         const [pending, setPending] = createSignal<{ creditID?: string; switchID?: string }>()
         const [feedback, setFeedback] = createSignal<Record<string, string | undefined>>({})
         const [transferStatus, setTransferStatus] = createSignal("")
@@ -76,34 +86,48 @@ export default Plugin.define({
         const badge = () => quotaBadge(activeAccount())
 
         type RefreshOptions = { includeCreditExpiry?: boolean }
-        let current: { refresh(force?: boolean, options?: RefreshOptions): Promise<void>; owner: NonNullable<ReturnType<typeof getOwner>> } | undefined
+        let current: {
+          refresh(force?: boolean, options?: RefreshOptions): Promise<void>
+          refreshMenu(): Promise<unknown>
+          owner: NonNullable<ReturnType<typeof getOwner>>
+        } | undefined
         createEffect(() => {
           if (!input.active) return
-          const { id: sessionID, server } = input.session
+          const { id: sessionID, directory, server } = input.session
           const { client, data } = server
-          const scope = { refresh, owner: getOwner()! }
+          const key = JSON.stringify([server.id, directory])
+          const cached = accountCache.get(key)
+          const scope = { refresh, refreshMenu: () => quotas.refreshMenu(), owner: getOwner()! }
           current = scope
-          setAccounts([])
+          setAccounts(cached ? structuredClone(cached) : [])
           setPending(undefined)
           setFeedback({})
-          setActiveAccount(undefined)
-          setStatus("Loading Codex limits…")
+          setActiveAccount(cached?.find(account => account.active))
+          setLoaded(cached !== undefined)
+          setLoadError(false)
+          const lifetime = new AbortController()
           const quotas = quotaRefresh(input => client.rpc(quotaRpc).status({
             activeOnly: input.activeOnly, includeCreditExpiry: input.includeCreditExpiry,
-          }) as Promise<QuotaStatus>, snapshot => {
+          }, { signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(30_000)]) }) as Promise<QuotaStatus>, snapshot => {
             setActiveAccount(snapshot.active)
-            if (snapshot.accounts) setAccounts(reconcile(snapshot.accounts))
-            setStatus(snapshot.error ? "Codex limits unavailable" : snapshot.accounts?.length ? "" : noAccounts)
+            if (snapshot.accounts) {
+              if (!snapshot.error) accountCache.set(key, snapshot.accounts)
+              // Solid reconciles store objects in place; keep the cached rows independent.
+              setAccounts(reconcile(structuredClone(snapshot.accounts)))
+              setLoaded(true)
+            }
+            setLoadError(snapshot.error)
             runs.observed(snapshot.refreshAfterMs)
-          })
+          }, cached)
           onCleanup(data.on("credential.switched", event => {
             if (event.data.integrationID === "openai") void refresh(true)
           }))
           const runs = watchQuotaRuns(data, async () => { await quotas.refreshBadge() }, id => id === sessionID)
-          void refresh()
+          void refresh(false, { includeCreditExpiry: false })
           onCleanup(() => {
             runs.dispose()
             quotas.dispose()
+            lifetime.abort()
             current = undefined
             setPending(undefined)
             if (popover?.matches(":popover-open")) popover.hidePopover()
@@ -134,8 +158,7 @@ export default Plugin.define({
           const bounds = trigger.getBoundingClientRect()
           popover.style.setProperty("--codex-usage-top", `${bounds.bottom + 6}px`)
           popover.style.setProperty("--codex-usage-right", `${Math.max(8, innerWidth - bounds.right)}px`)
-          // beforetoggle runs before the opening popover matches :popover-open.
-          void current?.refresh(true, { includeCreditExpiry: event.newState === "open" })
+          void current?.refreshMenu()
         }
 
         function closeAccountMenu(event: MouseEvent) {
@@ -567,9 +590,9 @@ export default Plugin.define({
                          </Show>
                          <div class="codex-usage-row codex-usage-credits">
                            <span>Reset credits: {account.resetCredits ?? "N/A"}</span>
-                           <Show when={account.state === "ready" && ((account.resetCredits ?? 0) > 0 || pending()[id] === "credit")}>
-                             <ui.Button size="small" disabled={!!pending()} busy={pending()?.creditID === id} onClick={() => void useCredit({ ...account })}>
-                               {pending()[id] === "credit" ? "Using credit…" : "Use a reset credit"}
+                            <Show when={(account.resetCredits ?? 0) > 0 || pending()?.creditID === id}>
+                              <ui.Button size="small" disabled={!!pending()} busy={pending()?.creditID === id} onClick={() => void useCredit({ ...account })}>
+                                {pending()?.creditID === id ? "Using credit…" : "Use a reset credit"}
                              </ui.Button>
                            </Show>
                          </div>
@@ -584,9 +607,12 @@ export default Plugin.define({
               </For>
               <Show when={status()}>
                 <div class="codex-usage-status" role="status">
-                  <Show when={status() === "Loading Codex limits…"}><ui.Loader size="small" /></Show>
-                  {status()}
-                </div>
+                   <Show when={status() === loadingLimits}><ui.Loader size="small" /></Show>
+                   {status()}
+                   <Show when={loadError()}>
+                     <ui.Button size="small" disabled={!!pending()} onClick={() => void current?.refreshMenu()}>Retry</ui.Button>
+                   </Show>
+                 </div>
               </Show>
               <Show when={empty()}>
                 <div class="codex-usage-empty-actions">

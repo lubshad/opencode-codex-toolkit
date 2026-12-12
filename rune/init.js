@@ -1,7 +1,7 @@
 const plugin = require("@opencode/plugin")
 const ui = require("@opencode/ui")
 const { quotaBadge, quotaWindows, remaining, resetTime } = require("./quota-display")
-const { quotaRefresh, quotaPolling } = require("./quota-refresh")
+const { quotaAccountCache, quotaRefresh, quotaPolling } = require("./quota-refresh")
 const { resetCreditAttempts, accountExportError } = require("./workflows")
 
 const rpcID = "opencode-codex-toolkit.quota"
@@ -43,6 +43,7 @@ module.exports = plugin.defineWindow(ctx => {
   const { Sessions, Server, Popover, Dialog, Layout, System, I18n, Toast } = ctx.services
   const changed = ctx.CreateSignal()
   const redeemCredit = resetCreditAttempts(new Map(), () => System.RandomId())
+  const accountCache = quotaAccountCache()
   let scope
   let disposed = false
 
@@ -78,11 +79,16 @@ module.exports = plugin.defineWindow(ctx => {
     if (Popover.IsOpen("usage")) Popover.Close()
     scope = session && {
       id: session.id, serverId: session.serverId, directory: session.directory,
-      active: undefined, accounts: undefined, error: false,
+      error: false,
     }
-    changed.Fire()
     const target = scope
-    if (!target) return
+    if (!target) {
+      changed.Fire()
+      return
+    }
+    const key = JSON.stringify([target.serverId, target.directory])
+    target.accounts = accountCache.get(key)
+    target.active = target.accounts?.find(account => account.active)
     target.runs = quotaPolling(() => refresh(target, { full: false }), {
       now: () => System.Now(), schedule: (fn, ms) => task.delay(ms / 1000, fn), cancel: timer => task.cancel(timer),
     })
@@ -91,14 +97,16 @@ module.exports = plugin.defineWindow(ctx => {
       target.active = snapshot.active
       target.accounts = snapshot.accounts
       target.error = snapshot.error
+      if (!snapshot.error && snapshot.accounts) accountCache.set(key, snapshot.accounts)
       target.runs.observed(Math.max(1000, snapshot.refreshAfterMs ?? 60_000))
       changed.Fire()
-    })
+    }, target.accounts)
+    changed.Fire()
     if (Server.IsLive() && session.busy && session.providerId === "openai") {
       target.runs.observed(1000)
       target.runs.start(target.id)
     }
-    task.spawn(() => refresh(target))
+    task.spawn(() => refresh(target, { full: true, includeCreditExpiry: false }))
   }
 
   function showPopover() {
@@ -114,7 +122,7 @@ module.exports = plugin.defineWindow(ctx => {
   function open(target = scope) {
     if (!target || !current(target)) return
     showPopover()
-    return refresh(target, { full: true })
+    if (Server.IsLive()) return target.quotas.refreshMenu()
   }
 
   function toggle(target) {
@@ -195,9 +203,9 @@ module.exports = plugin.defineWindow(ctx => {
       const live = Server.IsLive()
       const writable = Server.CanWrite()
       return view.Memo("codex-usage-body", `${changed.Version()}:${live}:${writable}:${I18n.Locale().id}`, () => {
-        const busy = !writable || !!target.pending
+        const busy = !live || !writable || !!target.pending
         const actionsDisabled = busy || target.error
-        const empty = live && !target.error && target.accounts?.length === 0
+        const empty = live && target.accounts?.length === 0
         const usageMenuOpen = !empty && target.openMenu === usageMenu
         const exportable = live && !target.error
           ? (target.accounts ?? []).filter(account => account.exportable) : []
@@ -230,20 +238,22 @@ module.exports = plugin.defineWindow(ctx => {
             ])] : []),
           ]),
         ]
-        if (!live || target.error) {
-          children.push(ui.text(live ? "Codex limits unavailable. Check that the toolkit server plugin is installed."
-            : "Connect to an OpenCode server to see Codex limits.", { color: "text-weak", wrap: true }))
-        } else if (empty) {
+        if (!live) {
+          children.push(ui.text(target.accounts
+            ? "Server disconnected. Showing last checked values."
+            : "Connect to an OpenCode server to see Codex limits.", muted))
+        }
+        if (empty) {
           children.push(ui.text("No saved ChatGPT accounts", { color: "text-weak" }))
           children.push(ui.row({ gap: 8, wrap: true }, [
             ui.button({ text: "Add account", disabled: busy, onPress: () => connect(target) }),
             ui.button({ text: "Import accounts", disabled: busy, onPress: () => transfer(target) }),
           ]))
-        } else if (!target.accounts) {
+        } else if (live && !target.accounts && !target.error) {
           children.push(ui.text("Loading Codex limits…", { color: "text-weak" }))
         }
         const now = System.Now()
-        for (const account of live ? target.accounts ?? [] : []) {
+        for (const account of target.accounts ?? []) {
           const ready = account.state === "ready"
           const expanded = target.openMenu === account.id
           const menuKey = `codex-toolkit-account-menu-${account.id}`
@@ -294,9 +304,15 @@ module.exports = plugin.defineWindow(ctx => {
           }
           children.push(ui.col({ key: `codex-account-${account.id}`, w: "full", gap: 8, raise: expanded }, details))
         }
-        if (live && target.error) children.push(ui.row({}, [
-          ui.button({ text: "Retry", size: "small", disabled: !!target.pending, onPress: () => refresh(target, { full: true }) }),
-        ]))
+        if (live && target.error) {
+          children.push(ui.text(target.accounts
+            ? "Could not refresh Codex limits. Showing last checked values."
+            : "Codex limits unavailable. Check that the toolkit server plugin is installed.", muted))
+          children.push(ui.row({}, [
+            ui.button({ text: "Retry", size: "small", disabled: !!target.pending,
+              onPress: () => { if (current(target) && Server.IsLive()) return target.quotas.refreshMenu() } }),
+          ]))
+        }
         return ui.col({ w: 400, maxH: 560, shrink: true, scrollY: true,
           fill: "surface-1", border: "border-base", radius: 8, shadow: "floating", role: "region", label: title,
           onPress: target.openMenu === undefined ? undefined : () => setMenu(target),
@@ -326,7 +342,9 @@ module.exports = plugin.defineWindow(ctx => {
       return refresh(scope, { force: true })
     }
   })
-  Server.Connected.Connect(connected => { if (connected) return refresh(scope) })
+  Server.Connected.Connect(connected => {
+    if (connected && scope) return Popover.IsOpen("usage") ? scope.quotas.refreshMenu() : refresh(scope)
+  })
   Sessions.RoutedChanged.Connect(route)
   ctx.Disposing.Connect(() => {
     disposed = true

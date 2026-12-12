@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin/tui"
-import { createSignal, For, Show } from "solid-js"
+import { createMemo, createSignal, For, Show } from "solid-js"
 import { useTerminalDimensions } from "@opentui/solid"
 import type { ScrollBoxRenderable } from "@opentui/core"
 import { quotaRpc, type QuotaAccount, type QuotaStatus } from "./quota-rpc"
@@ -14,12 +14,12 @@ import { accountImportMessage } from "./account-workflows"
 const detailsWidth = 60 // OpenCode's medium dialog.
 const detailsPadding = 2
 
-function details(ctx: Plugin.Context, account: QuotaAccount) {
+function details(ctx: Plugin.Context, account: QuotaAccount, latest: () => QuotaAccount | undefined) {
   const { dialog } = ctx.ui
-  const view = accountDetails(account)
   const options = actions(account).map(value => ({ name: value, value, description: "" }))
   return new Promise<string | undefined>(resolve => {
-    dialog.show(() => {
+    function DetailsContent() {
+      const view = createMemo(() => accountDetails(latest() ?? account))
       const size = useTerminalDimensions()
       const theme = () => ctx.theme.surface("dialog")
       const [contentHeight, setContentHeight] = createSignal(1)
@@ -40,18 +40,18 @@ function details(ctx: Plugin.Context, account: QuotaAccount) {
               onSizeChange={function () { setContentHeight(this.height) }}>
               <box flexDirection="column" backgroundColor={theme().background.raised.base}>
                 <box flexDirection={inline() ? "row" : "column"} gap={inline() ? 1 : 0}>
-                  <text flexGrow={1} flexShrink={1} minWidth={0} wrapMode="char" fg={theme().text.base}><b>{view.title}</b></text>
-                  <Show when={view.checked}>
-                    <text fg={theme().text.muted}>{view.checked}</text>
+                   <text flexGrow={1} flexShrink={1} minWidth={0} wrapMode="char" fg={theme().text.base}><b>{view().title}</b></text>
+                   <Show when={view().checked}>
+                     <text fg={theme().text.muted}>{view().checked}</text>
                   </Show>
                 </box>
-                <Show when={view.subtitle}>
-                  <text wrapMode="char" fg={theme().text.muted}>{view.subtitle}</text>
+                 <Show when={view().subtitle}>
+                   <text wrapMode="char" fg={theme().text.muted}>{view().subtitle}</text>
                 </Show>
               </box>
-              <Show when={view.quota.length}>
+               <Show when={view().quota.length}>
                 <box marginTop={1} flexDirection="column">
-                  <For each={view.quota}>{row => (
+                   <For each={view().quota}>{row => (
                     <box flexDirection={inline() ? "row" : "column"} gap={inline() ? 1 : 0}>
                       <box flexDirection="row" gap={1}>
                         <text width={7} fg={theme().text.base}><b>{row.name}</b></text>
@@ -70,9 +70,9 @@ function details(ctx: Plugin.Context, account: QuotaAccount) {
                 </box>
                 <text fg={theme().border.base}>{divider()}</text>
                 <box flexDirection={inline() ? "row" : "column"} gap={inline() ? 2 : 0}>
-                  <text fg={theme().text.base}><b>{view.credits}</b></text>
-                  <Show when={view.expiry}>
-                    <text flexShrink={1} minWidth={0} fg={theme().text.muted}>{view.expiry}</text>
+                   <text fg={theme().text.base}><b>{view().credits}</b></text>
+                   <Show when={view().expiry}>
+                     <text flexShrink={1} minWidth={0} fg={theme().text.muted}>{view().expiry}</text>
                   </Show>
                 </box>
               </Show>
@@ -89,7 +89,8 @@ function details(ctx: Plugin.Context, account: QuotaAccount) {
           <text fg={theme().text.muted}>↑↓ Select · Enter Confirm · Esc Back{overflowing() ? "\nPgUp/PgDn Scroll details" : ""}</text>
         </box>
       )
-    }, () => resolve(undefined))
+    }
+    dialog.show(() => <DetailsContent />, () => resolve(undefined))
     dialog.set({ centered: true, size: "medium" })
   })
 }
@@ -102,19 +103,19 @@ export default Plugin.define({
     const { signal } = lifetime
     const perform = accountActions(ctx, signal)
     const [active, setActive] = createSignal<QuotaAccount>()
+    const [accounts, setAccounts] = createSignal<QuotaAccount[]>()
+    const [loadError, setLoadError] = createSignal(false)
     let busy = false
 
-    const quotas = quotaRefresh(({ activeOnly, includeCreditExpiry, signal: requestSignal }) =>
-      ctx.client.rpc(quotaRpc).status({ activeOnly, includeCreditExpiry }, { signal: requestSignal ?? signal }) as Promise<QuotaStatus>,
+    const quotas = quotaRefresh(({ activeOnly, includeCreditExpiry }) =>
+      ctx.client.rpc(quotaRpc).status({ activeOnly, includeCreditExpiry },
+        { signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]) }) as Promise<QuotaStatus>,
     snapshot => {
       setActive(snapshot.active)
+      setAccounts(snapshot.accounts?.toSorted((a, b) => Number(b.active) - Number(a.active)))
+      setLoadError(snapshot.error)
       runs.observed(snapshot.refreshAfterMs)
     })
-    async function load(requestSignal = signal) {
-      const snapshot = await quotas.refresh({ includeCreditExpiry: true, signal: requestSignal })
-      if (snapshot.error || !snapshot.accounts) throw new Error("Codex usage unavailable")
-      return [...snapshot.accounts].sort((a, b) => Number(b.active) - Number(a.active))
-    }
     const refresh = async (force = false) => { await quotas.refreshBadge(force).catch(() => {}) }
     const runs = watchQuotaRuns(ctx.data, () => refresh())
     const stopFooter = ctx.ui.slot({ append: "prompt.footer.status",
@@ -128,38 +129,32 @@ export default Plugin.define({
       let current: string | undefined
       let filter = ""
       try {
-        const loading = new AbortController()
-        dialog.show(() => <box padding={1}><text fg={ctx.theme.text.base}>Loading Codex usage…  Esc cancel</text></box>,
-          () => loading.abort())
-        let accounts: QuotaAccount[]
-        try {
-          accounts = await load(AbortSignal.any([signal, loading.signal]))
-        } catch (error) {
-          if (loading.signal.aborted) return
-          throw error
-        } finally {
-          if (!loading.signal.aborted) dialog.clear()
-        }
+        const refreshMenu = () => { void quotas.refreshMenu() }
+        refreshMenu()
         while (!signal.aborted) {
-          const choice = await pickAccount(ctx, accounts, current, filter)
+          const choice = await pickAccount(ctx, accounts, loadError, refreshMenu, current, filter)
           if (!choice || signal.aborted) break
           filter = choice.filter
           let action: string | undefined
-          const account = "accountID" in choice ? accounts.find(a => a.id === choice.accountID) : undefined
+          let account = "accountID" in choice ? accounts()?.find(a => a.id === choice.accountID) : undefined
           if ("action" in choice) {
             action = await dialog.select({
               title: "Codex Usage actions",
               options: usageActions.map(value => ({
-                title: value, value, disabled: value === "Export all" && !accounts.some(account => account.exportable),
+                title: value, value, disabled: value === "Export all" && !accounts()?.some(account => account.exportable),
               })),
             })
           } else if (account) {
-            current = account.id
-            action = await details(ctx, account)
+            const { id, identity } = account
+            current = id
+            const latest = () => accounts()?.find(row => row.id === id && row.identity === identity)
+            action = await details(ctx, account, latest)
+            account = latest()
+            if (action && (!account || !actions(account).includes(action))) continue
           }
           if (!action || signal.aborted) continue
           try {
-            const outcome = await perform(action, account, accounts)
+            const outcome = await perform(action, account, accounts())
             if (outcome && !signal.aborted) {
               if (typeof outcome === "string") toast.show({ message: outcome, variant: "success" })
               else toast.show({ message: accountImportMessage(outcome), variant: "reason" in outcome ? "error" : "success" })
@@ -171,7 +166,7 @@ export default Plugin.define({
               : action === "Export account" && (error as NodeJS.ErrnoException)?.code === "EEXIST" ? "Choose a new filename; the file already exists."
               : `${action} did not complete. Check the account and try again.` })
           }
-          accounts = await load()
+          if (!signal.aborted) void quotas.refreshMenu(true)
         }
       } catch {
         if (!signal.aborted) toast.show({ variant: "error", message: "Codex usage unavailable. Run /codex to retry." })

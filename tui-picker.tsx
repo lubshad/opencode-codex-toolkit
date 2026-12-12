@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin/tui"
 import type { InputRenderable, ScrollBoxRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, type Accessor } from "solid-js"
 import { filterAccounts, pickerQuota } from "./tui-display"
 import type { QuotaAccount } from "./quota-rpc"
 
@@ -10,7 +10,8 @@ type PickerChoice = { accountID: string; filter: string } | { action: "Account a
 
 const columns = { short: 5, weekly: 7, credits: 7 }
 
-export function pickAccount(ctx: Plugin.Context, accounts: readonly QuotaAccount[], current: string | undefined, filter: string) {
+export function pickAccount(ctx: Plugin.Context, accounts: Accessor<readonly QuotaAccount[] | undefined>,
+  failed: Accessor<boolean>, retry: () => void, current: string | undefined, filter: string) {
   const { dialog } = ctx.ui
   return new Promise<PickerChoice | undefined>(resolve => {
     // Mount once: the host evaluates dialog.show's render callback reactively.
@@ -22,12 +23,20 @@ export function pickAccount(ctx: Plugin.Context, accounts: readonly QuotaAccount
       const width = () => Math.max(1, Math.min(60, size().width - 2) - 4)
       const aligned = () => width() >= 46
       const [query, setQuery] = createSignal(filter)
-      const rows = createMemo(() => filterAccounts(accounts, query()))
-      const [index, setIndex] = createSignal(Math.max(0, rows().findIndex(row => row.id === current)))
+      const rows = createMemo(() => filterAccounts(accounts() ?? [], query()))
+      const [selectedID, setSelectedID] = createSignal(current)
+      const index = createMemo(() => Math.max(0, rows().findIndex(row => row.id === selectedID())))
       const [scroll, setScroll] = createSignal<ScrollBoxRenderable>()
-      const height = () => Math.min(Math.max(1, rows().length), Math.max(1, size().height - 10))
-      const shortHeading = new Set(accounts.filter(row => row.state === "ready").map(row => pickerQuota(row).window))
-      const windowHeading = shortHeading.size === 1 ? [...shortHeading][0] : "Short"
+      const height = () => Math.min(Math.max(1, rows().length), Math.max(1, size().height - (failed() && accounts() ? 11 : 10)))
+      const emptyMessage = () => {
+        const saved = accounts()
+        if (saved) return saved.length ? "No matching accounts" : "No saved accounts"
+        return failed() ? "Codex limits unavailable" : "Loading Codex limits…"
+      }
+      const windowHeading = createMemo(() => {
+        const headings = new Set(accounts()?.filter(row => row.state === "ready").map(row => pickerQuota(row).window))
+        return headings.size === 1 ? [...headings][0] : "Short"
+      })
       let search: InputRenderable | undefined
 
       onMount(() => {
@@ -41,12 +50,12 @@ export function pickAccount(ctx: Plugin.Context, accounts: readonly QuotaAccount
       function updateFilter(value: string) {
         if (value === query()) return
         setQuery(value)
-        setIndex(0)
+        setSelectedID(undefined)
         if (scroll()?.scrollTop) scroll()?.scrollTo(0)
       }
       function move(delta: number) {
-        const count = rows().length
-        if (count) setIndex(i => (i + delta + count) % count)
+        const list = rows()
+        if (list.length) setSelectedID(list[(index() + delta + list.length) % list.length].id)
       }
       function choose(account = rows()[index()]) {
         if (account) finish({ accountID: account.id, filter: query() })
@@ -72,6 +81,7 @@ export function pickAccount(ctx: Plugin.Context, accounts: readonly QuotaAccount
         { bind: "return", run: () => choose() },
         { bind: "ctrl+u", run: () => updateFilter("") },
         { bind: "ctrl+g", run: openActions },
+        ...(failed() ? [{ bind: "ctrl+r", run: retry }] : []),
       ] }))
 
       return (
@@ -89,7 +99,7 @@ export function pickAccount(ctx: Plugin.Context, accounts: readonly QuotaAccount
             <box flexDirection="row" gap={1} paddingLeft={2} paddingRight={1}>
               <text flexGrow={1} flexBasis={0} fg={theme().text.muted}>Account</text>
               <text width={6} />
-              <text width={columns.short} fg={theme().text.muted}>{windowHeading.padStart(columns.short)}</text>
+              <text width={columns.short} fg={theme().text.muted}>{windowHeading().padStart(columns.short)}</text>
               <text width={columns.weekly} fg={theme().text.muted}> Weekly</text>
               <text width={columns.credits} fg={theme().text.muted}>Credits</text>
             </box>
@@ -97,7 +107,7 @@ export function pickAccount(ctx: Plugin.Context, accounts: readonly QuotaAccount
           <scrollbox ref={setScroll} height={height()} scrollbarOptions={{ visible: false }}>
             <box width="100%" flexDirection="column" flexShrink={0}>
               <Show when={rows().length} fallback={
-                <text truncate wrapMode="none" fg={theme().text.muted}>{accounts.length ? "No matching accounts" : "No saved accounts"}</text>
+                <text truncate wrapMode="none" fg={theme().text.muted}>{emptyMessage()}</text>
               }>
                 <For each={rows()}>{(account, i) => {
                   const quota = pickerQuota(account)
@@ -132,9 +142,13 @@ export function pickAccount(ctx: Plugin.Context, accounts: readonly QuotaAccount
               </Show>
             </box>
           </scrollbox>
+          <Show when={failed() && accounts()}>
+            <text truncate wrapMode="none" fg={theme().text.muted}>Could not refresh. Showing last checked values.</text>
+          </Show>
           <box flexDirection="row" flexWrap="wrap" columnGap={2} backgroundColor={footer().background.base}>
             <text fg={footer().text.muted}>Enter Details</text>
             <text fg={footer().text.base} onMouseUp={openActions}>Ctrl+G Actions</text>
+            <Show when={failed()}><text fg={footer().text.base} onMouseUp={retry}>Ctrl+R Retry</text></Show>
           </box>
         </box>
       )
