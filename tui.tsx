@@ -5,10 +5,11 @@ import type { ScrollBoxRenderable } from "@opentui/core"
 import { quotaRpc, type QuotaAccount, type QuotaStatus } from "./quota-rpc"
 import { accountDetails, actions, badge } from "./tui-display"
 import { accountActions } from "./tui-actions"
-import { pickAccount } from "./tui-picker"
+import { pickAccount, usageActions } from "./tui-picker"
 import { watchQuotaRuns } from "./quota-run-refresh"
 import { quotaRefresh } from "./rune/quota-refresh.js"
-import { inactiveImportRequired } from "./export-errors"
+import { AccountExportError } from "./export-errors"
+import { accountImportMessage } from "./account-workflows"
 
 const detailsWidth = 60 // OpenCode's medium dialog.
 const detailsPadding = 2
@@ -145,18 +146,28 @@ export default Plugin.define({
           filter = choice.filter
           let action: string | undefined
           const account = "accountID" in choice ? accounts.find(a => a.id === choice.accountID) : undefined
-          if ("action" in choice) action = choice.action
-          else if (account) {
+          if ("action" in choice) {
+            action = await dialog.select({
+              title: "Codex Usage actions",
+              options: usageActions.map(value => ({
+                title: value, value, disabled: value === "Export all" && !accounts.some(account => account.exportable),
+              })),
+            })
+          } else if (account) {
             current = account.id
             action = await details(ctx, account)
           }
           if (!action || signal.aborted) continue
           try {
-            const message = await perform(action, account)
-            if (message && !signal.aborted) toast.show({ message, variant: "success" })
+            const outcome = await perform(action, account, accounts)
+            if (outcome && !signal.aborted) {
+              if (typeof outcome === "string") toast.show({ message: outcome, variant: "success" })
+              else toast.show({ message: accountImportMessage(outcome), variant: "reason" in outcome ? "error" : "success" })
+            }
           } catch (error) {
             if (!signal.aborted) toast.show({ variant: "error", message:
-              error instanceof Error && [inactiveImportRequired, "Account transfer requires HTTPS or a local connection."].includes(error.message) ? error.message
+              error instanceof AccountExportError ? error.message
+              : error instanceof Error && error.message === "Enter a name for the account." ? error.message
               : action === "Export account" && (error as NodeJS.ErrnoException)?.code === "EEXIST" ? "Choose a new filename; the file already exists."
               : `${action} did not complete. Check the account and try again.` })
           }

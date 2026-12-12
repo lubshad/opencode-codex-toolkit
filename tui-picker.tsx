@@ -5,10 +5,10 @@ import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show }
 import { filterAccounts, pickerQuota } from "./tui-display"
 import type { QuotaAccount } from "./quota-rpc"
 
-type PickerChoice = { accountID: string; filter: string } | { action: "Add account" | "Import account"; filter: string }
+export const usageActions = ["Add account", "Import accounts", "Export all"] as const
+type PickerChoice = { accountID: string; filter: string } | { action: "Account actions"; filter: string }
 
 const columns = { short: 5, weekly: 7, credits: 7 }
-const actions = [["ctrl+a", "Add account"], ["ctrl+o", "Import account"]] as const
 
 export function pickAccount(ctx: Plugin.Context, accounts: readonly QuotaAccount[], current: string | undefined, filter: string) {
   const { dialog } = ctx.ui
@@ -55,7 +55,7 @@ export function pickAccount(ctx: Plugin.Context, accounts: readonly QuotaAccount
         resolve(choice)
         dialog.clear()
       }
-      const runAction = (action: (typeof actions)[number][1]) => finish({ action, filter: query() })
+      const openActions = () => finish({ action: "Account actions", filter: query() })
 
       createEffect(() => {
         const list = scroll()
@@ -71,14 +71,14 @@ export function pickAccount(ctx: Plugin.Context, accounts: readonly QuotaAccount
         { bind: "down", run: () => move(1) }, { bind: "ctrl+n", run: () => move(1) },
         { bind: "return", run: () => choose() },
         { bind: "ctrl+u", run: () => updateFilter("") },
-        ...actions.map(([bind, action]) => ({ bind, run: () => runAction(action) })),
+        { bind: "ctrl+g", run: openActions },
       ] }))
 
       return (
         <box flexDirection="column" paddingX={2} paddingBottom={1}>
           <box flexDirection="row" justifyContent="space-between">
             <text fg={theme().text.base}><b>Codex Usage</b></text>
-            <text fg={theme().text.muted} onMouseUp={() => dialog.clear()}>Esc</text>
+            <text fg={theme().text.base} onMouseUp={openActions}>⋯ Actions</text>
           </box>
           <input ref={el => { search = el }} value={query()} placeholder="Search accounts…"
             textColor={theme().text.base} focusedTextColor={theme().text.base}
@@ -134,8 +134,7 @@ export function pickAccount(ctx: Plugin.Context, accounts: readonly QuotaAccount
           </scrollbox>
           <box flexDirection="row" flexWrap="wrap" columnGap={2} backgroundColor={footer().background.base}>
             <text fg={footer().text.muted}>Enter Details</text>
-            <text fg={footer().text.base} onMouseUp={() => runAction("Add account")}>Ctrl+A {width() >= 56 ? "Add account" : "Add"}</text>
-            <text fg={footer().text.base} onMouseUp={() => runAction("Import account")}>Ctrl+O {width() >= 56 ? "Import account" : "Import"}</text>
+            <text fg={footer().text.base} onMouseUp={openActions}>Ctrl+G Actions</text>
           </box>
         </box>
       )

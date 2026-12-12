@@ -1,9 +1,13 @@
 const ui = require("@opencode/ui")
-const { beginBrowserSignIn, replaceAccount, importAccount, fileBridge } = require("./workflows")
+const { accountImportMessage, beginBrowserSignIn, replaceAccount, importAccounts, fileBridge } = require("./workflows")
 
 module.exports = function accountActions(ctx, { current, rpc, refresh, changed }) {
   const { App, Server, Servers, Workspace, Process, System, Dialog, Toast, Popover } = ctx.services
+  // Finder-launched apps do not always inherit the shell's Homebrew PATH.
+  const nodePrograms = App?.Platform === "macos" ? ["node", "/opt/homebrew/bin/node", "/usr/local/bin/node"] : ["node"]
   let login
+  let exportSelection
+  let cancelExport
 
   function client(target) {
     const options = { server: target.serverId, directory: target.directory, timeout: 30 }
@@ -44,8 +48,11 @@ module.exports = function accountActions(ctx, { current, rpc, refresh, changed }
   }
 
   function close() {
+    cancelExport?.()
     dismiss()
     if (Dialog.IsOpen("connect")) Dialog.Close()
+    if (exportSelection) dismissExport()
+    if (Dialog.IsOpen("export-accounts")) Dialog.Close()
   }
 
   function finish(state, status) {
@@ -180,51 +187,181 @@ module.exports = function accountActions(ctx, { current, rpc, refresh, changed }
     })
   }
 
-  async function file(action, path, contents) {
-    const spec = { program: "node", args: ["--input-type=commonjs", "-e", fileBridge, "--", action, path || ""], stdin: contents || "", timeout: 300 }
-    let result = await Process.RunAsync(spec)
-    // Finder-launched apps do not always inherit the shell's Homebrew PATH.
-    if (App.Platform === "macos") {
-      for (const program of ["/opt/homebrew/bin/node", "/usr/local/bin/node"]) {
-        if (result.ok || result.code != null || result.timedOut) break
-        result = await Process.RunAsync({ ...spec, program })
-      }
-    }
-    if (!result.ok) throw Error("Could not " + action + " the backup. Check that Node.js is available to Rune and the folder is accessible.")
-    return result.stdout
+  function rename(target, account) {
+    return action(target, async server => {
+      const name = await Dialog.PromptAsync({ title: "Rename account", initial: account.label, confirmLabel: "Rename" })
+      if (name == null || !current(target)) return
+      const label = name.trim()
+      if (!label) throw Error("Enter a name for the account.")
+      if (label === account.label) return
+      await server.credential.update({ credentialID: account.id, label })
+      return "Account renamed."
+    })
   }
 
-  function transfer(target, account) {
+  function remove(target, account) {
+    return action(target, async server => {
+      if (!await Dialog.ConfirmAsync({
+        title: `Remove ${account.label}?`, body: "This removes the saved sign-in from this OpenCode server.",
+        confirmLabel: "Remove account", destructive: true,
+      }) || !current(target)) return
+      await server.credential.remove({ credentialID: account.id })
+      return "Account removed."
+    })
+  }
+
+  async function file(action, path) {
+    for (const program of nodePrograms) {
+      const result = await Process.RunAsync({
+        program, args: ["--input-type=commonjs", "-e", fileBridge, "--", action, path || ""], timeout: 300,
+      })
+      if (result.ok) return result.stdout
+      if (result.code != null || result.timedOut) break
+    }
+    throw Error("Could not " + action + " the backup. Check that Node.js is available to Rune and the folder is accessible.")
+  }
+
+  async function saveExport(target, path, replace, load) {
+    const failure = () => Error("Could not save the backup. Check that Node.js is available and the folder is writable.")
+    for (const program of nodePrograms) {
+      if (!current(target) || !Server.CanWrite()) return
+      const child = Process.Spawn({
+        program, args: ["--input-type=commonjs", "-e", fileBridge, "--", replace ? "replace" : "write", path],
+        keepStdin: true, timeout: 60,
+      })
+      let ready, prepared
+      const opened = new Promise(resolve => { ready = resolve })
+      const received = new Promise(resolve => { prepared = resolve })
+      const output = child.Output.Connect((stream, line) => {
+        if (stream !== "stdout") return
+        for (const token of line.trim().split(/\r?\n/)) {
+          if (token === "ready") ready(true)
+          else if (token === "prepared") prepared(true)
+        }
+      })
+      const exited = child.WaitAsync().then(exit => {
+        ready(false)
+        prepared(false)
+        return exit
+      })
+      const cancel = () => child.Write("", true)
+      cancelExport = cancel
+      try {
+        if (!await opened) {
+          const exit = await exited
+          if (exit.code === 3) return "exists"
+          if (exit.code == null && !exit.timedOut && !exit.killed) continue
+          throw failure()
+        }
+        if (!current(target) || !Server.CanWrite()) return
+        const bundle = await load()
+        if (!current(target) || !Server.CanWrite()) return
+        if (!child.Write(JSON.stringify(bundle) + "\n") || !await received) throw failure()
+        if (!current(target) || !Server.CanWrite()) return
+        if (!child.Write("commit\n", true)) throw failure()
+        const exit = await exited
+        if (exit.code === 0) return "saved"
+        if (exit.code === 3) return "exists"
+        throw failure()
+      } finally {
+        cancel()
+        await exited
+        output?.Disconnect()
+        if (cancelExport === cancel) cancelExport = undefined
+      }
+    }
+    throw failure()
+  }
+
+  function transfer(target, selection) {
     return action(target, async server => {
       const url = Servers.Endpoint(target.serverId)?.url || ""
       if (!/^https:\/\//i.test(url) && !/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?(\/|$)/i.test(url)) {
         throw Error("Account transfer requires HTTPS or a local connection.")
       }
-      if (account) {
-        const path = await file("pick")
+      if (selection) {
+        const batch = Array.isArray(selection)
+        const path = await file("pick", batch ? "multiple" : "")
         if (!path || !current(target)) return
         const confirmReplace = () => Dialog.ConfirmAsync({
           title: "Replace existing backup?", body: path, confirmLabel: "Replace", destructive: true,
         })
-        const exists = await file("check", path) === "exists"
-        if (!current(target)) return
-        if (exists && (!await confirmReplace() || !current(target))) return
-        const { bundle } = await rpc(target, "exportAccount", { id: account.id })
-        if (!current(target)) return
-        if (await file(exists ? "replace" : "write", path, bundle) === "exists") {
-          if (!current(target) || !await confirmReplace() || !current(target)) return
-          await file("replace", path, bundle)
+        const load = async () => {
+          const { bundle } = batch
+            ? await rpc(target, "exportAccounts", { ids: selection })
+            : await rpc(target, "exportAccount", { id: selection.id })
+          return bundle
         }
-        return "Account exported."
+        let result = await saveExport(target, path, false, load)
+        if (result === "exists") {
+          if (!current(target) || !await confirmReplace() || !current(target)) return
+          result = await saveExport(target, path, true, load)
+        }
+        if (result !== "saved") return
+        return batch && selection.length > 1 ? `${selection.length} accounts exported.` : "Account exported."
       }
-      const paths = await Workspace.PickFileAsync({ title: "Import account", multiple: false, extensions: ["json"] })
+      const paths = await Workspace.PickFileAsync({ title: "Import accounts", multiple: true, extensions: ["json"] })
       if (!paths?.length || !current(target)) return
-      const bundle = await file("read", paths[0])
-      if (!current(target)) return
-      const outcome = await importAccount(server.credential, server.accounts, bundle)
-      if (outcome === "relinkActive") return "Older sign-in imported and active. Reconnect it before using chat."
-      return outcome === "imported" ? "Account imported and selected." : "Account imported. Reconnect it from Codex Usage."
+      const bundles = []
+      for (const path of paths) {
+        bundles.push(await file("read", path))
+        if (!current(target)) return
+      }
+      const outcome = await importAccounts(server.credential, server.accounts, bundles)
+      const message = accountImportMessage(outcome)
+      if ("reason" in outcome) {
+        if (current(target)) Toast.Error(message)
+        return
+      }
+      return message
     })
   }
-  return { connect, replace, transfer, close }
+  function dismissExport() {
+    exportSelection = undefined
+    changed.Fire()
+  }
+
+  function selectExport(target, accounts) {
+    if (!current(target) || !Server.CanWrite() || target.pending || login || exportSelection || !accounts.length) return
+    exportSelection = { target, accounts, checked: new Set(accounts.map(account => account.id)) }
+    Popover.Close()
+    Dialog.Open("export-accounts")
+    changed.Fire()
+  }
+
+  ctx.AddDialog({
+    id: "export-accounts", title: "Export accounts", size: "tall", onDismiss: dismissExport,
+    render(view) {
+      const state = exportSelection
+      if (!state) return null
+      return view.Memo("codex-export-accounts", changed.Version(), () => ui.col({ w: "full", pad: 16, gap: 12 }, [
+        ui.text("Export accounts", { size: 16, weight: "semibold" }),
+        ui.text("Choose which accounts to save in one OpenCode JSON file.", { wrap: true, color: "text-weak" }),
+        ui.col({ w: "full", maxH: 320, scrollY: true, gap: 8 }, state.accounts.map(account => ui.checkbox({
+          key: account.id, text: account.label, description: account.summary || account.description,
+          checked: state.checked.has(account.id),
+          onChange: ({ checked }) => {
+            if (exportSelection !== state) return
+            if (checked) state.checked.add(account.id)
+            else state.checked.delete(account.id)
+            changed.Fire()
+          },
+        }))),
+        ui.row({ w: "full", justify: "end", gap: 8 }, [
+          ui.button({ text: "Cancel", variant: "ghost", onPress: () => {
+            dismissExport()
+            Dialog.Close()
+          } }),
+          ui.button({ text: "Export", variant: "contrast", disabled: !state.checked.size, onPress: () => {
+            if (exportSelection !== state || !state.checked.size) return
+            const ids = state.accounts.filter(account => state.checked.has(account.id)).map(account => account.id)
+            dismissExport()
+            Dialog.Close()
+            return transfer(state.target, ids)
+          } }),
+        ]),
+      ]))
+    },
+  })
+  return { connect, replace, rename, remove, transfer, selectExport, close }
 }

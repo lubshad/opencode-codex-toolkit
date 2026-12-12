@@ -2,9 +2,10 @@ import { randomUUID } from "node:crypto"
 import { lstat, open, rename, rm } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { transferLimit } from "./account-transfer"
+import { AccountExportError } from "./export-errors"
 
 const invalid = () => new Error("Invalid account backup.")
-const saveError = () => new Error("Could not save the backup. Choose a new file in a writable folder.")
+const saveError = () => new AccountExportError("destination")
 
 export async function readBackup(path: string) {
   const file = await open(path, "r")
@@ -18,16 +19,15 @@ export async function readBackup(path: string) {
   } finally { await file.close() }
 }
 
-export async function backupExists(path: string) {
-  return lstat(path).then(() => true, error => {
-    if (error.code === "ENOENT") return false
-    throw error
-  })
-}
-
 export async function saveBackup(path: string, policy: "new" | "replace", load: () => Promise<string | Buffer>,
   signal?: AbortSignal) {
   signal?.throwIfAborted()
+  if (policy === "replace") {
+    const destination = await lstat(path).catch(error => {
+      if (error.code !== "ENOENT") throw saveError()
+    })
+    if (destination?.isDirectory()) throw saveError()
+  }
   const output = policy === "new" ? path : join(dirname(path), `.${randomUUID()}.tmp`)
   const file = await open(output, "wx", 0o600).catch(error => {
     if (policy === "new" && error.code === "EEXIST") return undefined

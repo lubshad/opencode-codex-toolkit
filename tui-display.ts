@@ -48,7 +48,8 @@ function timestamp(value: number, now: number, showToday: boolean) {
 export function accountDetails(account: QuotaAccount, now = Date.now()) {
   const ready = account.state === "ready"
   // Older servers may only send a formatted summary.
-  const [subtitle, plan] = !ready ? [account.description] : account.email ? [account.email, account.plan]
+  const [subtitle, plan] = !ready ? [account.description] : account.email
+    ? [[account.email, account.workspaceName].filter(Boolean).join(" · "), account.plan]
     : (account.summary ?? account.description).split(" · ", 2)
   const title = [account.label, plan && (plan[0].toUpperCase() + plan.slice(1)), account.active && "Active"]
     .filter(Boolean).join(" · ")
@@ -69,5 +70,6 @@ export function actions(a: QuotaAccount) {
       ...((a.resetCredits ?? 0) > 0 ? ["Use a reset credit"] : []),
     ] : ["Reconnect"]),
     ...(a.replacementID ? ["Verify and replace old sign-in"] : []),
+    "Rename", "Remove",
   ]
 }

@@ -1,10 +1,19 @@
 # OpenCode Codex Toolkit
 
-`opencode-codex-toolkit` is an **OpenCode V2 plugin** for saved ChatGPT Codex browser sign-ins. It shows quota, switches eligible accounts when a Codex request hits a subscription cap, and adds a tool to generate or edit images using included Codex usage.
+`opencode-codex-toolkit` brings **Codex Usage** to OpenCode V2. See what quota you have left, manage saved ChatGPT sign-ins, and keep working when an eligible account hits its subscription cap.
 
-**Supported apps:** [OpenCode Rune](#opencode-rune), the new native desktop app; OpenCode Desktop (Electron); and the OpenCode terminal (TUI). Rune support is included in the npm package as a native companion.
+**Available in Rune, Electron Desktop, and the TUI.** The Rune native companion is included in the npm package.
 
 [npm package](https://www.npmjs.com/package/opencode-codex-toolkit) · [Developer README](https://github.com/lubshad/opencode-codex-toolkit/blob/main/docs/development/README.md) · [AI discovery index](https://github.com/lubshad/opencode-codex-toolkit/blob/main/llms.txt)
+
+## What you can do
+
+- **[See quota at a glance](#read-quota-and-switch-accounts).** Check the active account, remaining quota, reset times, and available reset credits.
+- **[Manage and back up accounts](#manage-saved-accounts).** Add, reconnect, switch, rename, or remove sign-ins. Export selected accounts to one JSON file and import one or more backups at once.
+- **[Continue after a Codex cap](#when-an-account-hits-a-cap).** Switch to another eligible sign-in and retry supported requests when a recognized cap arrives before output starts.
+- **[Generate and edit images](#generate-or-edit-an-image).** Ask for an image or provide references for an edit. The `generate_image` tool uses included Codex usage and reports the saved file path.
+
+![Codex Usage in OpenCode Desktop, showing quota windows and reset credits with account details masked.](docs/images/codex-usage-popover.png)
 
 ## Install from npm
 
@@ -23,7 +32,7 @@ OpenCode resolves the package from npm. One entry loads the server, Electron, an
 - **Desktop (Electron):** Open the **Codex Usage** badge in the session header.
 - **Desktop (Rune):** Install the [native companion](#opencode-rune), then open the **Codex Usage** badge or run **`/codex`** in a session.
 
-In any of these interfaces, choose **Add account** if you need a compatible sign-in. Use **Codex browser (legacy)** (`chatgpt-browser`), not an OpenAI API key, device-code sign-in, or token-sharing sign-in.
+In any of these interfaces, open **⋯ → Add account** if you need a compatible sign-in. Use **Codex browser (legacy)** (`chatgpt-browser`), not an OpenAI API key, device-code sign-in, or token-sharing sign-in.
 
 ## OpenCode Rune
 
@@ -45,7 +54,7 @@ For manual installation, copy the contents of `rune/` into that same destination
 | macOS | `~/Library/Application Support/rune-opencode` |
 | Windows | `%APPDATA%\rune-opencode` |
 
-Launch Rune and approve **Codex Usage** when prompted. In a session, click the badge or run `/codex` to open the popover under the badge. Use the account's **⋯** menu to switch accounts, or redeem a reset credit after confirmation. **Add account** and **Reconnect** start Codex browser sign-in directly on the session’s server. Paste the redirect URL under **Signing in from another device?** if needed. After reconnecting an older sign-in, use **Verify and replace old sign-in** once Rune verifies a matching workspace. **Import account** and **⋯ → Export account** use the same single-account JSON files as Electron and the TUI. File transfers require Node.js on Rune’s PATH and HTTPS or a loopback connection; the Linux save picker also requires Zenity.
+Launch Rune and approve **Codex Usage** when prompted. In a session, click the badge or run `/codex` to open the popover. [Sign-in changes](#manage-saved-accounts) apply to the connected server. File transfers also require Node.js on Rune’s PATH; the Linux save picker requires Zenity.
 
 Use a Rune build with plugin contract **1.15 or newer** (for example, [dev-557](https://github.com/anomalyco/opencode-rune/releases/tag/v0.0.0-dev-557)). For a one-launch development test, build the companion as above, then pass `--plugin-dir /absolute/path/to/opencode-codex-toolkit/rune` to the Rune executable. This skips the trust prompt, so only point it at trusted code.
 
@@ -55,29 +64,39 @@ Use a Rune build with plugin contract **1.15 or newer** (for example, [dev-557](
 | --- | --- | --- |
 | [Terminal usage picker](#terminal-codex-usage) | `/codex` or command palette → **Codex Usage** | Search saved accounts, inspect quota bars, and manage accounts by keyboard. |
 | [Quota badge and account switching](#read-quota-and-switch-accounts) | Desktop session header | Shows the active sign-in, short and weekly quota windows when available, reset times, and reset-credit availability. Select another saved browser sign-in for the server. |
-| [Browser sign-in and migration](#add-or-migrate-an-account) | **Codex Usage → Add account** or **Reconnect** | Adds a native OpenCode browser credential, supports a manual redirect for remote sign-in, and verifies a replacement before retiring an older credential. |
+| [Browser sign-in and migration](#add-or-migrate-an-account) | **Codex Usage → ⋯ → Add account** or **Reconnect** | Adds a native OpenCode browser credential, supports a manual redirect for remote sign-in, and verifies a replacement before retiring an older credential. |
+| [Account management](#manage-saved-accounts) | An account’s **⋯** menu or TUI details | Renames a saved sign-in or removes it from the connected server after confirmation. |
 | [Manual quota reset](#redeem-a-reset-credit) | **Use a reset credit** | Redeems one available reset credit for the selected account after confirmation. |
-| [Account export and import](#move-a-saved-sign-in) | **⋯ → Export account** or **Import account** | Transfers a single saved ChatGPT sign-in as native OpenCode JSON. |
+| [Account export and import](#move-a-saved-sign-in) | **Export account** in account actions, or **⋯ → Export all** / **Import accounts** in Codex Usage | Transfers saved ChatGPT sign-ins as native OpenCode JSON. |
 | [Automatic account rotation](#when-an-account-hits-a-cap) | OpenCode server | Retries supported Codex chat requests with another eligible account if a recognized subscription cap is returned before output begins. |
 | [Image generation and editing](#generate-or-edit-an-image) | `generate_image` session tool | Generates one image or edits using references in a background job. Reports the saved file path back to the session. |
 
 Rotation and `generate_image` run on the connected OpenCode server, where the server plugin and saved credentials must be available.
 
+## Manage saved accounts
+
+| Where | Actions for all accounts | Actions for one account |
+| --- | --- | --- |
+| Rune and Electron Desktop | Open **Codex Usage**, then click **⋯** beside the title. | Click **⋯** beside the account name. |
+| Terminal (TUI) | Open **`/codex`**, then choose **⋯ Actions** or press **Ctrl+G**. | Highlight an account and press **Enter** to open its details and actions. |
+
+The header menu has **Add account**, **Import accounts**, and **Export all**. An account’s actions include **Rename** and **Remove**, with **Switch to this account**, **Export account**, or **Reconnect** where applicable. **Rename** changes the saved label. **Remove** asks for confirmation before deleting the saved sign-in from the connected OpenCode server.
+
 ## Terminal Codex Usage
 
 The prompt footer shows `Codex · Work · 5h 72%` for the active account. If the 5h reading is unavailable, it shows the weekly reading instead (for example, `Codex · Work · Weekly 84%`). If neither is known, it shows only `Codex · Work`. Open `/codex`, type to filter, and use **↑/↓** and **Enter** to inspect an account without switching. **Esc** returns to the picker, then to the prompt.
 
-Details show 5h and weekly **remaining** bars, local reset times, last check, credits, and expiry when reported. An unknown 5h reading appears as `5h: n/a`. **PgUp/PgDn** scroll details in short terminals. Select a command with **↑/↓** and **Enter**: switch, export, reconnect, verify and replace an older sign-in, or redeem a credit, as applicable. Replacement and redemption require confirmation.
+Details show 5h and weekly **remaining** bars, local reset times, last check, credits, and expiry when reported. An unknown 5h reading appears as `5h: n/a`. **PgUp/PgDn** scroll details in short terminals. Select a command with **↑/↓** and **Enter**: switch, export, reconnect, rename, remove, verify and replace an older sign-in, or redeem a credit, as applicable. Removal, replacement, and redemption require confirmation.
 
-In the picker, **Ctrl+A** adds an account and **Ctrl+O** opens the import file picker (Tab also focuses these actions). For remote browser sign-in, paste the full redirect URL. If a paste is rejected while authorization is pending, correct it in the same attempt.
+In the picker, click **⋯ Actions** or press **Ctrl+G** for **Add account**, **Import accounts**, and **Export all**. For remote browser sign-in, paste the full redirect URL. If a paste is rejected while authorization is pending, correct it in the same attempt.
 
-**Import:** Browse folders on the machine running the TUI, then select an account `.json` file. Type to filter, **Enter** opens the selected folder or file, `../` goes up, and **Esc** cancels. Importing a compatible account selects it on the connected server.
+**Import:** Browse folders on the machine running the TUI and press **Enter** on each `.json` file to check it. Choose **Import selected files** when ready. Type to filter, use `../` to go up, or press **Esc** to cancel.
 
-**Export:** Select **Export account**, browse to the destination folder, and choose **Save here**. Press **Enter** to accept `openai-account.json` or edit the filename. If it already exists, choose another name; the original is never overwritten.
+**Export:** Choose **Export account** in the account details, or choose **Export all** and uncheck any accounts you want to leave out. Browse to the destination folder and choose **Save here**. Press **Enter** to accept the suggested filename or enter a different one. If the file already exists, choose another name.
 
 ## Add or migrate an account
 
-1. Open **Codex Usage → Add account** and finish signing in through the browser. If the browser cannot reach the machine running OpenCode, expand **Signing in from another device?** in the **Connect › OpenAI** dialog and submit the full redirect URL there.
+1. Open **Codex Usage → ⋯ → Add account** and finish signing in through the browser. If the browser cannot reach the machine running OpenCode, expand **Signing in from another device?** in the **Connect › OpenAI** dialog and submit the full redirect URL there.
 2. After **Account added** appears, check the email, plan, and usage in the popover. Closing the dialog cancels a pending attempt without removing saved sign-ins.
 
 Chat, quota, reset credits, and images use the same OpenCode credential. An existing Codex browser sign-in needs no second login or linked profile. Older token-sharing and device-code credentials show **Reconnect** and are excluded from automatic rotation.
@@ -87,8 +106,6 @@ To migrate, choose **Reconnect** on the old account and sign in to the intended 
 ## Read quota and switch accounts
 
 The Desktop badge shows the active sign-in and its shortest window with a known remaining percentage. During an OpenAI run the Desktop badge and terminal footer refresh **only the active account** when its cached reading expires, even with account details closed. They check once more on completion, failure, or interruption and stop polling when idle. Opening the popover or `/codex` fetches all accounts and credit details.
-
-![OpenCode Desktop with the Codex Usage popover open, showing quota windows and reset credits. Account names and email addresses are masked.](docs/images/codex-usage-popover.png)
 
 Each sign-in reuses its reading for **60 seconds** below 75% used (or when usage is unknown), **30 seconds** at 75% used, **15 seconds** at 90%, and **5 seconds** at 99% or above. The most-used primary or secondary window sets the interval. Clients use the remaining cache lifetime, so starting a run does not restart the countdown. Concurrent refreshes share one request per sign-in. An unavailable window is not the same as a window at 0%.
 
@@ -102,9 +119,13 @@ For accounts with credits, the open popover shows **Next credit expires** in loc
 
 ## Move a saved sign-in
 
-Choose **⋯ → Export account** on a ready account to save a single-sign-in JSON file locally on your Desktop machine. On the destination, choose **Import account** or use native `opencode auth import <file>` with the exported file. The toolkit importer accepts an OpenCode JSON export containing exactly one ChatGPT account. It selects an imported browser sign-in for chat. To import an older sign-in for reconnection, first select a ChatGPT sign-in on the destination; otherwise the toolkit stops before saving. If the selection changes during import and OpenCode selects the older sign-in, the toolkit reports that outcome. Encrypted `.codex-account` files from older releases are no longer supported; export again from the source.
+**Export a backup.** Choose **⋯ → Export all** in Codex Usage. Every exportable account starts checked. Uncheck any you want to leave out, then export the selection to one native OpenCode JSON file. To back up just one ready account, you can also choose **Export account** in its actions.
 
-Desktop transfer requires an HTTPS or loopback connection to the OpenCode server. **The JSON is not encrypted and contains live access and refresh tokens.** Keep it private and out of repositories, logs, and chats. Refreshing the same copied sign-in on two servers can invalidate it.
+**Import a backup.** On the destination, choose **⋯ → Import accounts** and select one or more JSON files. Each file can contain one or more sign-ins. The toolkit checks for invalid entries and duplicate accounts before saving. A batch preserves the destination’s active account if it has one; a single imported browser sign-in becomes active for chat. If a batch stops partway through, the result says how many accounts were saved.
+
+To import older sign-ins for reconnection, select a ChatGPT sign-in on the destination first or include a browser sign-in in the batch. You can also use native `opencode auth import <file>`. For an encrypted `.codex-account` backup from an older release, export again from the source as JSON.
+
+Account transfer requires an HTTPS or loopback connection to the OpenCode server. **The JSON is not encrypted and contains live access and refresh tokens.** Keep it private and out of repositories, logs, and chats. Refreshing the same copied sign-in on two servers can invalidate it.
 
 ## When an account hits a cap
 
@@ -136,12 +157,12 @@ Without `path`, the output is saved under `~/.local/share/opencode/disk-tmp/open
 | Symptom | What to check |
 | --- | --- |
 | No badge or `/codex` command | Check the package on the connected server. For Rune, also check that the native companion is installed and enabled in **Settings → Extensions → Plugins**. |
-| **No saved ChatGPT accounts** | Choose **Add account** in the popover. |
+| **No saved ChatGPT accounts** | Choose **⋯ → Add account** in Codex Usage. |
 | **Codex limits unavailable** | Confirm the connected OpenCode server loads the plugin. If only one account fails verification, retry or reconnect that account. |
 | Browser callback cannot reach the server | In the sign-in dialog, expand **Signing in from another device?** and submit the redirect URL before the sign-in expires. |
 | Account shows **Reconnect** | Sign in with Codex browser (legacy). Other methods cannot supply all plugin features. A compatible sign-in can also show this action if usage verification fails. |
 | Server did not rotate | Check that the request hit a recognized Codex cap before any output and another eligible browser sign-in is saved on the same server. |
-| Account transfer fails | Check for HTTPS or loopback and use a native JSON export containing exactly one ChatGPT sign-in. |
+| Account transfer fails | Check for HTTPS or loopback. Use native OpenCode JSON backups and check for duplicates across the selected files or accounts already saved on the destination. |
 | Image generation unavailable | Check the active account’s included quota, credit settings and image entitlement. |
 
 ## npm package contents

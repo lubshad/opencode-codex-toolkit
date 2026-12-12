@@ -13,7 +13,9 @@ export type QuotaAccount = {
   id: string; label: string; active: boolean; windows: ResetWindow[]
   state: string; description: string; summary?: string; identity: string
   email?: string
+  exportable?: boolean
   plan?: string
+  workspaceName?: string
   replacementID?: string
   resetCredits: number | null
   creditExpiry?: number | null
@@ -32,7 +34,8 @@ const quotaAccounts = {
       label: { type: "string" },
       id: { type: "string" }, state: { type: "string" },
       description: { type: "string" }, summary: { type: "string" }, identity: { type: "string" },
-      email: { type: "string" }, plan: { type: "string" },
+      email: { type: "string" }, plan: { type: "string" }, workspaceName: { type: "string" },
+      exportable: { type: "boolean" },
       active: { type: "boolean" },
       replacementID: { type: "string" },
       observed: { type: "integer" },
@@ -90,6 +93,19 @@ export const quotaRpc = Rpc.define({
         export_failed: {
           type: "object", required: ["reason"], additionalProperties: false,
           properties: { reason: { enum: ["credential"] } },
+        },
+      },
+    },
+    exportAccounts: {
+      input: {
+        type: "object", required: ["ids"], additionalProperties: false,
+        properties: { ids: { type: "array", minItems: 1, uniqueItems: true, items: { type: "string" } } },
+      },
+      output: { type: "object", required: ["bundle"], properties: { bundle } },
+      errors: {
+        export_failed: {
+          type: "object", required: ["reason"], additionalProperties: false,
+          properties: { reason: { enum: ["credential", "size"] } },
         },
       },
     },

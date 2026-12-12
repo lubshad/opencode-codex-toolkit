@@ -2,11 +2,13 @@ const plugin = require("@opencode/plugin")
 const ui = require("@opencode/ui")
 const { quotaBadge, quotaWindows, remaining, resetTime } = require("./quota-display")
 const { quotaRefresh, quotaPolling } = require("./quota-refresh")
-const { resetCreditAttempts } = require("./workflows")
+const { resetCreditAttempts, accountExportError } = require("./workflows")
 
 const rpcID = "opencode-codex-toolkit.quota"
 const title = "Codex Usage"
 const badgeKey = "codex-toolkit-usage-badge"
+// Rune supports well-known symbols but cannot create new ones.
+const usageMenu = {}
 const muted = { size: 11, color: "text-weak", wrap: true }
 const outcomes = {
   reset: "Codex limits reset.",
@@ -38,7 +40,7 @@ function usageWindow(name, window, i18n, now) {
 }
 
 module.exports = plugin.defineWindow(ctx => {
-  const { Sessions, Server, Popover, Menu, Dialog, Layout, System, I18n, Toast } = ctx.services
+  const { Sessions, Server, Popover, Dialog, Layout, System, I18n, Toast } = ctx.services
   const changed = ctx.CreateSignal()
   const redeemCredit = resetCreditAttempts(new Map(), () => System.RandomId())
   let scope
@@ -48,6 +50,9 @@ module.exports = plugin.defineWindow(ctx => {
     const result = await Server.RpcAsync(rpcID, method, input, {
       server: target.serverId, directory: target.directory, timeout: 30,
     })
+    if (!result.ok && (method === "exportAccount" || method === "exportAccounts")) {
+      throw accountExportError(result.json)
+    }
     if (!result.ok || result.json?.output == null) throw new Error("Codex RPC unavailable")
     return result.json.output
   }
@@ -61,7 +66,7 @@ module.exports = plugin.defineWindow(ctx => {
     await target.quotas.refresh({ activeOnly: !full, includeCreditExpiry, force })
   }
 
-  const { connect, replace, transfer, close } = require("./accounts")(ctx, { current, rpc, refresh, changed })
+  const { connect, replace, rename, remove, transfer, selectExport, close } = require("./accounts")(ctx, { current, rpc, refresh, changed })
 
   function route() {
     const session = Sessions.Routed()
@@ -97,6 +102,7 @@ module.exports = plugin.defineWindow(ctx => {
   }
 
   function showPopover() {
+    if (scope) setMenu(scope)
     // Rune replaces the session header with the location bar in its narrow shell.
     const narrow = Layout.Narrow()
     Popover.Open({
@@ -117,15 +123,11 @@ module.exports = plugin.defineWindow(ctx => {
     return open(target)
   }
 
-  async function accountMenu(target, account, anchorKey, enabled) {
-    if (!current(target) || !Popover.IsOpen("usage")) return
-    const items = []
-    if (!account.active) items.push({ id: "switch", title: "Switch to this account", enabled })
-    items.push({ id: "export", title: "Export account", enabled })
-    const choice = await Menu.OpenAsync({ anchorKey, align: "end", label: `Actions for ${account.label}`, items })
-    if (!current(target) || !Popover.IsOpen("usage")) return
-    if (choice === "switch") return act(target, account, false)
-    if (choice === "export") return transfer(target, account)
+  function setMenu(target, id) {
+    if (current(target) && target.openMenu !== id) {
+      target.openMenu = id
+      changed.Fire()
+    }
   }
 
   async function act(target, account, redeem) {
@@ -193,14 +195,37 @@ module.exports = plugin.defineWindow(ctx => {
       const live = Server.IsLive()
       const writable = Server.CanWrite()
       return view.Memo("codex-usage-body", `${changed.Version()}:${live}:${writable}:${I18n.Locale().id}`, () => {
+        const busy = !writable || !!target.pending
+        const actionsDisabled = busy || target.error
+        const usageMenuOpen = target.openMenu === usageMenu
+        const exportable = live && !target.error
+          ? (target.accounts ?? []).filter(account => account.exportable) : []
+        const option = (menu, text, run, disabled = actionsDisabled) => ui.row({
+          w: "full", h: 26, px: 8, align: "center", label: text, role: "button", focusable: true,
+          radius: 4, hover: "surface-hover", disabled,
+          onPress: () => {
+            if (disabled || !current(target) || !Popover.IsOpen("usage") || target.openMenu !== menu) return
+            setMenu(target)
+            return run()
+          },
+        }, [ui.text(text, { size: 13, color: disabled ? "text-weak" : undefined })])
+        const dropdown = (key, items) => ui.col({
+          key, pin: { right: 0, top: 28 },
+          w: 172, pad: 4, border: "border-base", radius: 6, fill: "surface-1",
+          shadow: "floating", raise: true, onPress: () => {},
+        }, items)
         const children = [
-          ui.row({ w: "full", justify: "between", align: "center", wrap: true, gap: 6 }, [
+          ui.row({ w: "full", justify: "between", align: "center", gap: 6, raise: usageMenuOpen }, [
             ui.text(title, { size: 14, weight: "semibold" }),
-            ui.row({ gap: 6, align: "center" }, [
-              ui.button({ key: "codex-add-account", text: "Add account", size: "small", variant: "contrast", disabled: !writable || !!target.pending, onPress: () => connect(target) }),
-              ui.button({ text: "Import account", size: "small", variant: "ghost",
-                disabled: !writable || !!target.pending,
-                onPress: () => transfer(target) }),
+            ui.row({ align: "center", raise: usageMenuOpen }, [
+              ui.button({ key: "codex-usage-menu", text: "⋯", label: "Codex Usage actions", size: "small",
+                variant: "ghost", pressed: usageMenuOpen,
+                onPress: () => setMenu(target, usageMenuOpen ? undefined : usageMenu) }),
+              ...(usageMenuOpen ? [dropdown("codex-usage-dropdown", [
+                option(usageMenu, "Add account", () => connect(target), busy),
+                option(usageMenu, "Import accounts", () => transfer(target), busy),
+                option(usageMenu, "Export all", () => selectExport(target, exportable), busy || !exportable.length),
+              ])] : []),
             ]),
           ]),
         ]
@@ -210,28 +235,36 @@ module.exports = plugin.defineWindow(ctx => {
         } else if (!target.accounts?.length) {
           children.push(ui.text(target.accounts ? "No saved ChatGPT accounts" : "Loading Codex limits…", { color: "text-weak" }))
         }
-        const actionsDisabled = !writable || !!target.pending || target.error
         const now = System.Now()
         for (const account of live ? target.accounts ?? [] : []) {
           const ready = account.state === "ready"
+          const expanded = target.openMenu === account.id
           const menuKey = `codex-toolkit-account-menu-${account.id}`
           const observed = account.observed ?? account.windows[0]?.observed
           const summary = account.summary ?? account.description
           const { short, weekly, name } = quotaWindows(account)
           const details = [
             ui.divider(),
-            ui.row({ w: "full", justify: "between", align: "center", wrap: true, gap: 6 }, [
+            ui.row({ w: "full", justify: "between", align: "center", wrap: true, gap: 6, raise: expanded }, [
               ui.row({ gap: 8, align: "center", shrink: true }, [
                 ui.text(account.label, { size: 13, weight: "semibold", wrap: true, shrink: true }),
                 ...(account.active ? [ui.box({ px: 6, py: 1, border: "border-weak", radius: 8 }, [ui.text("Active", muted)])] : []),
               ]),
-              ...(ready ? [ui.row({ align: "center", justify: "end", grow: 1, gap: 4 }, [
-                ...(observed == null ? [] : [ui.text(`Last checked ${I18n.Date(observed, "time")}`, {
+              ui.row({ align: "center", justify: "end", grow: 1, gap: 4, raise: expanded }, [
+                ...(!ready || observed == null ? [] : [ui.text(`Last checked ${I18n.Date(observed, "time")}`, {
                   ...muted, help: I18n.Date(observed, "dateTime"),
                 })]),
                 ui.button({ key: menuKey, text: "⋯", label: `Actions for ${account.label}`, size: "small",
-                  variant: "ghost", menuTrigger: true, onPress: () => accountMenu(target, account, menuKey, !actionsDisabled) }),
-              ])] : []),
+                  variant: "ghost", pressed: expanded,
+                  onPress: () => setMenu(target, target.openMenu === account.id ? undefined : account.id) }),
+                // Keep the dropdown in the same overlay as its trigger so the panel can dismiss it.
+                ...(expanded ? [dropdown(`codex-toolkit-account-dropdown-${account.id}`, [
+                  ...(ready && !account.active ? [option(account.id, "Switch to this account", () => act(target, account, false))] : []),
+                  ...(ready ? [option(account.id, "Export account", () => transfer(target, account))] : []),
+                  option(account.id, "Rename", () => rename(target, account)),
+                  option(account.id, "Remove", () => remove(target, account)),
+                ])] : []),
+              ]),
             ]),
             ...(summary ? [ui.text(summary, muted)] : []),
           ]
@@ -252,13 +285,14 @@ module.exports = plugin.defineWindow(ctx => {
                 onPress: () => replace(target, account) })] : []),
             ]))
           }
-          children.push(ui.col({ key: `codex-account-${account.id}`, w: "full", gap: 8 }, details))
+          children.push(ui.col({ key: `codex-account-${account.id}`, w: "full", gap: 8, raise: expanded }, details))
         }
         if (live && target.error) children.push(ui.row({}, [
           ui.button({ text: "Retry", size: "small", disabled: !!target.pending, onPress: () => refresh(target, { full: true }) }),
         ]))
         return ui.col({ w: 400, maxH: 560, shrink: true, scrollY: true,
           fill: "surface-1", border: "border-base", radius: 8, shadow: "floating", role: "region", label: title,
+          onPress: target.openMenu === undefined ? undefined : () => setMenu(target),
         }, [
           // Keep the padding inside the scrollable content so it remains visible at the end.
           ui.col({ w: "full", px: 16, pt: 12, pb: 16, gap: 12 }, children),

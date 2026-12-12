@@ -3,7 +3,8 @@ import { redeemResetCredit, replaceSignIn } from "./account-operations"
 import { createEffect, createSignal, For, getOwner, onCleanup, onMount, runWithOwner, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { accountTransferIpc, setupAccountTransferDesktop } from "./account-transfer-desktop"
-import { exportErrors, inactiveImportRequired } from "./export-errors"
+import { exportErrors } from "./export-errors"
+import { accountImportMessage } from "./account-workflows"
 import { watchQuotaRuns } from "./quota-run-refresh"
 import { quotaBadge, quotaWindows, remaining as quotaRemaining, resetTime } from "./rune/quota-display.js"
 import { quotaRefresh } from "./rune/quota-refresh.js"
@@ -66,11 +67,8 @@ export default Plugin.define({
         let popoverRevision = 0
         const [accounts, setAccounts] = createStore<QuotaAccount[]>([])
         const [status, setStatus] = createSignal("Loading Codex limits…")
-        const [loginBusy, setLoginBusy] = createSignal(false)
-        const [pending, setPending] = createSignal<Record<string, "credit" | undefined>>({})
+        const [pending, setPending] = createSignal<{ creditID?: string; switchID?: string }>()
         const [feedback, setFeedback] = createSignal<Record<string, string | undefined>>({})
-        const [transferBusy, setTransferBusy] = createSignal(false)
-        const [switching, setSwitching] = createSignal<string>()
         const [transferStatus, setTransferStatus] = createSignal("")
         const [activeAccount, setActiveAccount] = createSignal<QuotaAccount>()
         const badge = () => quotaBadge(activeAccount())
@@ -84,7 +82,7 @@ export default Plugin.define({
           const scope = { refresh, owner: getOwner()! }
           current = scope
           setAccounts([])
-          setPending({})
+          setPending(undefined)
           setFeedback({})
           setActiveAccount(undefined)
           setStatus("Loading Codex limits…")
@@ -105,6 +103,7 @@ export default Plugin.define({
             runs.dispose()
             quotas.dispose()
             current = undefined
+            setPending(undefined)
             if (popover?.matches(":popover-open")) popover.hidePopover()
           })
 
@@ -138,15 +137,30 @@ export default Plugin.define({
         }
 
         function closeAccountMenu(event: MouseEvent) {
-          if (event.currentTarget instanceof HTMLElement) event.currentTarget.closest("details")?.removeAttribute("open")
+          if (event.currentTarget instanceof HTMLElement) event.currentTarget.closest(".codex-usage-account-menu")?.removeAttribute("open")
+        }
+
+        function dismissAccountMenu(event: PointerEvent) {
+          const menu = popover.querySelector<HTMLDetailsElement>(".codex-usage-account-menu[open]")
+          if (menu && event.target instanceof Node && !menu.contains(event.target)) menu.open = false
+        }
+
+        function beginAction(action: { creditID?: string; switchID?: string } = {}) {
+          const scope = current
+          if (!scope || pending()) return
+          setPending(action)
+          return { scope, finish: () => {
+            if (pending() === action) setPending(undefined)
+          } }
         }
 
         async function switchAccount(account: QuotaAccount) {
-          const scope = current
-          if (!scope || switching() || account.active) return
+          if (account.active) return
+          const action = beginAction({ switchID: account.id })
+          if (!action) return
+          const { scope } = action
           const label = account.label
           const revision = popoverRevision
-          setSwitching(account.id)
           setFeedback(previous => ({ ...previous, [account.id]: undefined }))
           try {
             await input.session.server.client.rpc(quotaRpc).switchAccount({ id: account.id })
@@ -156,11 +170,11 @@ export default Plugin.define({
             }
             return
           } finally {
-            await scope.refresh(true)
-            setSwitching(undefined)
+            try { await scope.refresh(true) } finally { action.finish() }
           }
+          if (current !== scope) return
           // An open native popover sits above the app's toast layer.
-          if (current === scope && revision === popoverRevision && popover.matches(":popover-open")) {
+          if (revision === popoverRevision && popover.matches(":popover-open")) {
             popover.hidePopover()
           }
           ctx.toast.show({
@@ -171,8 +185,9 @@ export default Plugin.define({
         }
 
         function startLogin(account?: QuotaAccount) {
-          const scope = current
-          if (!scope || loginBusy()) return
+          const action = beginAction()
+          if (!action) return
+          const { scope } = action
           const oauth = input.session.server.client.integration.oauth
           popover.hidePopover()
           runWithOwner(scope.owner, () => ctx.dialogs.open(dialog => {
@@ -188,6 +203,7 @@ export default Plugin.define({
             const active = () => !dismissed && current === scope
             onCleanup(() => {
               dismissed = true
+              action.finish()
               const login = attempt()
               void login?.cancel()
               setCallback("")
@@ -283,48 +299,93 @@ export default Plugin.define({
         }
 
         async function retire(account: QuotaAccount) {
-          const scope = current
           const candidate = accounts.find(row => row.id === account.replacementID)
-          if (!scope || !candidate || loginBusy()) return
+          if (!candidate) return
+          const action = beginAction()
+          if (!action) return
+          const { scope } = action
           const replacement = { ...candidate }
           const { client } = input.session.server
           popover.hidePopover()
-          const confirmed = await runWithOwner(scope.owner, () => ctx.dialogs.confirm({ title: `Replace ${account.label}?`,
-            description: `Keep ${replacement.description} and remove the old ${account.label} sign-in.`, confirm: "Replace sign-in", danger: true }))
-          if (current !== scope) return
-          if (!popover.matches(":popover-open")) trigger.querySelector("button")?.click()
-          if (!confirmed) return
-          setLoginBusy(true)
           try {
+            const confirmed = await runWithOwner(scope.owner, () => ctx.dialogs.confirm({ title: `Replace ${account.label}?`,
+              description: `Keep ${replacement.description} and remove the old ${account.label} sign-in.`, confirm: "Replace sign-in", danger: true }))
+            if (current !== scope) return
+            if (!popover.matches(":popover-open")) trigger.querySelector("button")?.click()
+            if (!confirmed) return
             await replaceSignIn(client, account.id, replacement)
-            setTransferStatus("Old sign-in replaced.")
-          } catch { setTransferStatus("Could not finish replacement. Check both accounts and retry.") }
-          finally { setLoginBusy(false); await scope.refresh(true) }
+            if (current === scope) setTransferStatus("Old sign-in replaced.")
+          } catch {
+            if (current === scope) setTransferStatus("Could not finish replacement. Check both accounts and retry.")
+          } finally {
+            try { await scope.refresh(true) } finally { action.finish() }
+          }
+        }
+
+        async function manageAccount(account: QuotaAccount, action: "rename" | "remove") {
+          const pendingAction = beginAction()
+          if (!pendingAction) return
+          const { scope } = pendingAction
+          const { credential } = input.session.server.client
+          const credentialID = account.id
+          popover.hidePopover()
+          let message = ""
+          try {
+            if (action === "rename") {
+              const name = await runWithOwner(scope.owner, () => ctx.dialogs.prompt({
+                title: "Rename account", value: account.label, submit: "Rename",
+              }))
+              if (current !== scope || name === undefined) return
+              const label = name.trim()
+              if (!label) { message = "Enter a name for the account."; return }
+              if (label === account.label) return
+              await credential.update({ credentialID, label })
+              message = "Account renamed."
+            } else {
+              const confirmed = await runWithOwner(scope.owner, () => ctx.dialogs.confirm({
+                title: `Remove ${account.label}?`,
+                description: "This removes the saved sign-in from this OpenCode server.",
+                confirm: "Remove account", danger: true,
+              }))
+              if (!confirmed || current !== scope) return
+              await credential.remove({ credentialID })
+              message = "Account removed."
+            }
+          } catch {
+            message = action === "rename" ? "Could not rename the account." : "Could not remove the account."
+          } finally {
+            pendingAction.finish()
+            if (current === scope) {
+              if (popover.matches(":popover-open")) void scope.refresh(true)
+              else trigger.querySelector("button")?.click()
+              setTransferStatus(message)
+            }
+          }
         }
 
         async function useCredit(account: QuotaAccount) {
-          const scope = current
-          if (!scope || pending()[account.id]) return
+          const action = beginAction({ creditID: account.id })
+          if (!action) return
+          const { scope } = action
           const client = input.session.server.client
-          popover.hidePopover()
-          const confirmed = await runWithOwner(scope.owner, () => ctx.dialogs.confirm({
-            title: "Use a reset credit?",
-            description: `Use 1 reset credit to reset Codex limits for ${account.label} now?`,
-            confirm: "Use 1 credit",
-            danger: true,
-          }))
-          if (current !== scope) return
-          if (!popover.matches(":popover-open")) {
-            const button = trigger.querySelector("button")
-            button?.focus()
-            button?.click()
-          }
-          if (!confirmed || pending()[account.id]) return
-
-          const revision = popoverRevision
-          setPending(previous => ({ ...previous, [account.id]: "credit" }))
-          setFeedback(previous => ({ ...previous, [account.id]: undefined }))
+          let revision: number | undefined
           try {
+            popover.hidePopover()
+            const confirmed = await runWithOwner(scope.owner, () => ctx.dialogs.confirm({
+              title: "Use a reset credit?",
+              description: `Use 1 reset credit to reset Codex limits for ${account.label} now?`,
+              confirm: "Use 1 credit",
+              danger: true,
+            }))
+            if (current !== scope) return
+            if (!popover.matches(":popover-open")) {
+              const button = trigger.querySelector("button")
+              button?.focus()
+              button?.click()
+            }
+            if (!confirmed) return
+            revision = popoverRevision
+            setFeedback(previous => ({ ...previous, [account.id]: undefined }))
             const outcome = await redeemResetCredit(client, account)
             if (current === scope && revision === popoverRevision) {
               setFeedback(previous => ({ ...previous, [account.id]: outcomes[outcome] }))
@@ -336,43 +397,73 @@ export default Plugin.define({
               [account.id]: "Could not confirm the reset. Check the refreshed limits before retrying.",
             }))
           } finally {
-            await scope.refresh(true)
-            if (current === scope) setPending(previous => ({ ...previous, [account.id]: undefined }))
+            try { if (revision !== undefined) await scope.refresh(true) } finally { action.finish() }
           }
         }
 
-        async function transferAccount(account?: QuotaAccount) {
+        const exportable = () => accounts.filter(account => account.exportable)
+
+        function selectExport() {
           const scope = current
-          if (!scope || transferBusy()) return
-          const serverID = input.session.server.id
-          setTransferBusy(true)
-          setTransferStatus("")
+          const candidates = exportable().map(({ id, label, summary, description }) => ({ id, label, detail: summary ?? description }))
+          if (!scope || pending() || !candidates.length) return
           popover.hidePopover()
+          runWithOwner(scope.owner, () => ctx.dialogs.open(dialog => {
+            const [checked, setChecked] = createSignal(new Set(candidates.map(account => account.id)))
+            return <ui.Dialog title="Export accounts" footer={<>
+              <ui.Button variant="ghost" onClick={dialog.close}>Cancel</ui.Button>
+              <ui.Button variant="submit" disabled={!!pending() || !checked().size} onClick={() => {
+                const ids = candidates.filter(account => checked().has(account.id)).map(account => account.id)
+                if (current !== scope || !ids.length) return
+                dialog.close()
+                void transferAccount(ids)
+              }}>Export</ui.Button>
+            </>}>
+              <p>Choose which accounts to save in one OpenCode JSON file.</p>
+              <div class="codex-export-list">
+                <For each={candidates}>{account => (
+                  <label>
+                    <input type="checkbox" checked={checked().has(account.id)} onChange={event => {
+                      const next = new Set(checked())
+                      if (event.currentTarget.checked) next.add(account.id)
+                      else next.delete(account.id)
+                      setChecked(next)
+                    }} />
+                    <span>{account.label}<Show when={account.detail}><small>{account.detail}</small></Show></span>
+                  </label>
+                )}</For>
+              </div>
+            </ui.Dialog>
+          }))
+        }
+
+        async function transferAccount(selection?: string | string[]) {
+          const action = beginAction()
+          if (!action) return
+          const { scope } = action
+          const serverID = input.session.server.id
+          setTransferStatus("")
+          if (popover.matches(":popover-open")) popover.hidePopover()
           try {
             const ipc = ctx.main(accountTransferIpc)
-            const result = account ? await ipc.export({ serverID, id: account.id }) : await ipc.import({ serverID })
+            const result = selection
+              ? await ipc.export(typeof selection === "string" ? { serverID, id: selection } : { serverID, ids: selection })
+              : await ipc.import({ serverID })
             if (current !== scope) return
-            if (result === "exported") setTransferStatus("Account JSON saved.")
-            if (result === "imported") setTransferStatus("Browser account imported and selected for chat.")
-            if (result === "relink") setTransferStatus("Older account imported. Reconnect it with Codex browser (legacy) to use it.")
-            if (result === "relinkActive") setTransferStatus("OpenCode selected the imported older sign-in. Reconnect it or select another account.")
-            if (!account && result !== "cancelled") await scope.refresh(true)
-          } catch (error) {
-            const message = error instanceof Error ? error.message : ""
-            const friendly = [
-              ...Object.values(exportErrors),
-              inactiveImportRequired,
-              "Account transfer requires HTTPS or a local connection.",
-              "Could not save the backup. Choose a new file in a writable folder.",
-              "Choose an OpenCode JSON export containing one ChatGPT account.",
-              "The source account is already on this server.",
-              "OpenCode could not save the imported sign-in.",
-              "Sign-in imported, but its name could not be updated. Retry the import.",
-              "Sign-in imported, but could not be selected for chat. Select it from Codex Usage and try again.",
-            ].find(text => message.endsWith(text))
-            setTransferStatus(friendly ?? (account ? "Could not export this account." : "Could not import the backup."))
+            if (result === "exported") {
+              setTransferStatus(Array.isArray(selection) && selection.length > 1 ? `${selection.length} accounts exported.` : "Account JSON saved.")
+            }
+            if (typeof result === "object" && "saved" in result) {
+              setTransferStatus(accountImportMessage(result))
+              await scope.refresh(true)
+            } else if (typeof result === "object") {
+              setTransferStatus(exportErrors[result.reason])
+            }
+          } catch {
+            if (current !== scope) return
+            setTransferStatus(selection ? exportErrors.unavailable : "Could not import the backup.")
           } finally {
-            setTransferBusy(false)
+            action.finish()
             if (current === scope && !popover.matches(":popover-open")) {
               const button = trigger.querySelector("button")
               button?.focus()
@@ -388,15 +479,27 @@ export default Plugin.define({
                 <span class="codex-usage-label">{badge()}</span> <span aria-hidden="true">▾</span>
               </ui.Button>
             </span>
-            <section ref={popover} popover="auto" aria-label="Codex Usage" class="codex-usage" on:beforetoggle={onPopoverToggle}>
+            <section ref={popover} popover="auto" aria-label="Codex Usage" class="codex-usage"
+              on:beforetoggle={onPopoverToggle} on:pointerdown={dismissAccountMenu}>
               <header class="codex-usage-row">
                 <h2>Codex Usage</h2>
-                <div class="codex-usage-toolbar" role="group" aria-label="Account actions">
-                  <ui.Button variant="contrast" size="small" disabled={loginBusy()} onClick={() => startLogin()}>Add account</ui.Button>
-                  <ui.Button variant="ghost" size="small" disabled={transferBusy()} onClick={() => void transferAccount()}>
-                    Import account
-                  </ui.Button>
-                </div>
+                <details name={accountMenuGroup} class="codex-usage-account-menu codex-usage-header-menu">
+                  <summary aria-label="Codex Usage actions">⋯</summary>
+                  <div class="codex-usage-menu-items">
+                    <ui.Button variant="ghost" size="small" disabled={!!pending()} onClick={event => {
+                      closeAccountMenu(event)
+                      startLogin()
+                    }}>Add account</ui.Button>
+                    <ui.Button variant="ghost" size="small" disabled={!!pending()} onClick={event => {
+                      closeAccountMenu(event)
+                      void transferAccount()
+                    }}>Import accounts</ui.Button>
+                    <ui.Button variant="ghost" size="small" disabled={!!pending() || !exportable().length} onClick={event => {
+                      closeAccountMenu(event)
+                      selectExport()
+                    }}>Export all</ui.Button>
+                  </div>
+                </details>
               </header>
               <Show when={transferStatus()}><p role="status">{transferStatus()}</p></Show>
               <For each={accounts}>
@@ -411,35 +514,45 @@ export default Plugin.define({
                           <Show when={account.active}><small class="codex-usage-active">Active</small></Show>
                         </div>
                         <div class="codex-usage-account-actions">
-                          <Show when={switching() === id}><small role="status">Switching…</small></Show>
+                          <Show when={pending()?.switchID === id}><small role="status">Switching…</small></Show>
                           <Show when={account.state === "ready"}>
                             <Show when={account.observed ?? account.windows[0]?.observed}>{observed =>
                               <small title={new Date(observed()).toLocaleString()}>Last checked {checkedTime(observed())}</small>}
                             </Show>
-                            <details class="codex-usage-account-menu" name={accountMenuGroup}>
-                              <summary aria-label={`Actions for ${account.label}`}>⋯</summary>
-                              <div class="codex-usage-menu-items">
+                          </Show>
+                          <details class="codex-usage-account-menu" name={accountMenuGroup}>
+                            <summary aria-label={`Actions for ${account.label}`}>⋯</summary>
+                            <div class="codex-usage-menu-items">
+                              <Show when={account.state === "ready"}>
                                 <Show when={!account.active}>
-                                  <ui.Button variant="ghost" size="small" disabled={!!switching()} onClick={event => {
+                                  <ui.Button variant="ghost" size="small" disabled={!!pending()} onClick={event => {
                                     closeAccountMenu(event)
                                     void switchAccount(account)
                                   }}>Switch to this account</ui.Button>
                                 </Show>
-                                <ui.Button variant="ghost" size="small" disabled={transferBusy()} onClick={event => {
+                                <ui.Button variant="ghost" size="small" disabled={!!pending()} onClick={event => {
                                   closeAccountMenu(event)
-                                  void transferAccount({ ...account })
+                                  void transferAccount(account.id)
                                 }}>Export account</ui.Button>
-                              </div>
-                            </details>
-                          </Show>
+                              </Show>
+                              <ui.Button variant="ghost" size="small" disabled={!!pending()} onClick={event => {
+                                closeAccountMenu(event)
+                                void manageAccount({ ...account }, "rename")
+                              }}>Rename</ui.Button>
+                              <ui.Button variant="ghost" size="small" disabled={!!pending()} onClick={event => {
+                                closeAccountMenu(event)
+                                void manageAccount({ ...account }, "remove")
+                              }}>Remove</ui.Button>
+                            </div>
+                          </details>
                         </div>
                       </div>
                       <Show when={account.summary ?? account.description}>{text => <small>{text()}</small>}</Show>
                       <Show when={account.state !== "ready"}>
-                        <ui.Button size="small" disabled={loginBusy()} onClick={() => startLogin(account)}>Reconnect</ui.Button>
+                        <ui.Button size="small" disabled={!!pending()} onClick={() => startLogin(account)}>Reconnect</ui.Button>
                       </Show>
                       <Show when={account.replacementID}>
-                        <ui.Button size="small" disabled={loginBusy()} onClick={() => void retire({ ...account })}>Verify and replace old sign-in</ui.Button>
+                        <ui.Button size="small" disabled={!!pending()} onClick={() => void retire({ ...account })}>Verify and replace old sign-in</ui.Button>
                       </Show>
                       <Show when={account.state === "ready"}>
                           <Show when={windows().short}>
@@ -451,7 +564,7 @@ export default Plugin.define({
                          <div class="codex-usage-row codex-usage-credits">
                            <span>Reset credits: {account.resetCredits ?? "N/A"}</span>
                            <Show when={account.state === "ready" && ((account.resetCredits ?? 0) > 0 || pending()[id] === "credit")}>
-                             <ui.Button size="small" busy={pending()[id] === "credit"} onClick={() => void useCredit({ ...account })}>
+                             <ui.Button size="small" disabled={!!pending()} busy={pending()?.creditID === id} onClick={() => void useCredit({ ...account })}>
                                {pending()[id] === "credit" ? "Using credit…" : "Use a reset credit"}
                              </ui.Button>
                            </Show>
