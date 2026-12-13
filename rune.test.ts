@@ -118,7 +118,7 @@ function mount(reply: (...call: Call) => unknown, request = async (...args: any[
       },
       System: { OpenExternal: (url: string) => urls.push(url), RandomId: () => crypto.randomUUID(), Now: () => 1_000 },
       Toast: { Info() {}, Success() {}, Error(message: string) { errors.push(message) } },
-      I18n: { Locale: () => ({ id: "en" }) },
+      I18n: { Locale: () => ({ id: "en" }), Date: (value: number, format: string) => `${format}:${value}` },
     },
     CreateSignal: () => ({ Fire() {}, Version: () => 1 }),
     CreateEditor: () => ({ Focus() {}, Text: () => text, SetText: (value: string) => { text = value }, Version: () => 1 }),
@@ -516,4 +516,31 @@ test("a late reconnect attempt is cancelled on its original server after navigat
   expect(requests[0][2]).toEqual({ methodID: "chatgpt-browser", label: "Old (browser)" })
   expect(requests.at(-1)).toEqual(["DELETE", "/api/integration/openai/connect/oauth/late", null,
     { server: "server-a", directory: "/a", timeout: 30 }])
+})
+
+test("Rune popover shows closest next reset in brackets when multiple accounts exist", async () => {
+  const min = 60_000
+  const now = 1_000
+  const a = {
+    ...account("Work", true),
+    windows: [
+      { minutes: 300, remaining: 0, reset: now + 291 * min },
+      { minutes: 10080, remaining: 68, reset: now + 9_000 * min },
+    ],
+  }
+  const b = {
+    ...account("Personal", false),
+    windows: [
+      { minutes: 300, remaining: 0, reset: now + 283 * min },
+      { minutes: 10080, remaining: 68, reset: now + 8_000 * min },
+    ],
+  }
+  let rows = [a]
+  const rune = mount(() => ok({ accounts: rows }))
+  await rune.trigger()
+  expect(rune.nodes().map(node => node.text)).toContain("Codex Usage")
+
+  rows = [a, b]
+  await rune.trigger()
+  expect(rune.nodes().map(node => node.text)).toContain("Codex Usage (Next reset in 4h 43m)")
 })

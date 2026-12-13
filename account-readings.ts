@@ -41,6 +41,7 @@ export function accountReadings(storage: Plugin.Context["storage"]) {
       return result
     },
     refreshAfterMs: usage.refreshAfterMs,
+    invalidate: usage.invalidate,
     recordCap: (id: string, now: number, reset?: number) => run(id, async () => {
       const previous = await storage.get(`quota/${id}`) as Cooldown | undefined
       if (reset || !previous?.known || previous.until <= now) {

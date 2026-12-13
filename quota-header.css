@@ -111,7 +111,7 @@
 }
 
 .codex-usage-menu-items button { justify-content: flex-start; }
-.codex-usage > header { align-items: flex-start; }
+.codex-usage > header { align-items: flex-start; flex-wrap: nowrap; }
 .codex-usage-header-menu summary { text-align: end; }
 .codex-usage-header-menu .codex-usage-menu-items { position: static; }
 

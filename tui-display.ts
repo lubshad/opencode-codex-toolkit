@@ -1,7 +1,7 @@
 import type { QuotaAccount, ResetWindow } from "./quota-rpc"
 import { quotaWindows as windows, remaining as quotaRemaining, resetTime } from "./rune/quota-display.js"
 
-export { quotaBadge as badge } from "./rune/quota-display.js"
+export { quotaBadge as badge, usageTitle } from "./rune/quota-display.js"
 
 export function pickerQuota(account: QuotaAccount) {
   const ready = account.state === "ready"
