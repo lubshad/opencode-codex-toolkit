@@ -1,6 +1,6 @@
 const plugin = require("@opencode/plugin")
 const ui = require("@opencode/ui")
-const { quotaBadge, quotaWindows, remaining, resetTime } = require("./quota-display")
+const { quotaBadge, quotaWindows, remaining, resetTime, usageTitle } = require("./quota-display")
 const { quotaAccountCache, quotaRefresh, quotaPolling } = require("./quota-refresh")
 const { resetCreditAttempts, accountExportError } = require("./workflows")
 
@@ -235,9 +235,10 @@ module.exports = plugin.defineWindow(ctx => {
           w: 172, pad: 4, border: "border-base", radius: 6, fill: "surface-1",
           shadow: "floating", raise: true, onPress: () => {},
         }, items)
+        const now = System.Now()
         const children = [
           ui.row({ w: "full", justify: "between", align: "center", gap: 6, raise: usageMenuOpen }, [
-            ui.text(title, { size: 14, weight: "semibold" }),
+            ui.text(usageTitle(target.accounts, now), { size: 14, weight: "semibold", wrap: true, shrink: true }),
             ...(!empty ? [ui.row({ align: "center", raise: usageMenuOpen }, [
               ui.button({ key: "codex-usage-menu", text: "⋯", label: "Codex Usage actions", size: "small",
                 variant: "ghost", pressed: usageMenuOpen,
@@ -264,7 +265,6 @@ module.exports = plugin.defineWindow(ctx => {
         } else if (live && !target.accounts && !target.error) {
           children.push(ui.text("Loading Codex limits…", { color: "text-weak" }))
         }
-        const now = System.Now()
         for (const account of target.accounts ?? []) {
           const ready = account.state === "ready"
           const expanded = target.openMenu === account.id

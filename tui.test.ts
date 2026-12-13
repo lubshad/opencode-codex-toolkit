@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import type { Plugin } from "@opencode/plugin/tui"
-import { accountDetails, actions, badge, filterAccounts, pickerQuota } from "./tui-display"
+import { accountDetails, actions, badge, filterAccounts, pickerQuota, usageTitle } from "./tui-display"
 import { accountActions } from "./tui-actions"
 import type { QuotaAccount } from "./quota-rpc"
 import { quotaRefresh } from "./rune/quota-refresh.js"
@@ -172,4 +172,46 @@ test("TUI renames saved sign-ins and only removes them after confirmation", asyn
   confirmed = true
   assert.equal(await perform("Remove", account), "Account removed.")
   assert.deepEqual(calls.at(-1), { credentialID: account.id })
+})
+
+test("usageTitle shows the earliest pending reset in brackets only when multiple accounts exist", () => {
+  const now = 1_000_000
+  const min = 60_000
+  const first = {
+    ...account,
+    id: "first",
+    windows: [
+      { ...weekly, minutes: 300, remaining: 0, reset: now + 291 * min },
+      { ...weekly, remaining: 68, reset: now + 10_000 * min },
+    ],
+  }
+  const second = {
+    ...account,
+    id: "second",
+    active: false,
+    windows: [
+      { ...weekly, minutes: 300, remaining: 0, reset: now + 283 * min },
+      { ...weekly, remaining: 68, reset: now + 9_000 * min },
+    ],
+  }
+  const past = {
+    ...account,
+    id: "past",
+    active: false,
+    windows: [{ ...weekly, minutes: 300, remaining: 0, reset: now - min }],
+  }
+  const reconnect = {
+    ...account,
+    id: "reconnect",
+    state: "reconnect",
+    active: false,
+    windows: [{ ...weekly, minutes: 300, remaining: 0, reset: now + 10 * min }],
+  }
+
+  assert.equal(usageTitle(undefined, now), "Codex Usage")
+  assert.equal(usageTitle([], now), "Codex Usage")
+  assert.equal(usageTitle([second], now), "Codex Usage")
+  assert.equal(usageTitle([first, second], now), "Codex Usage (Next reset in 4h 43m)")
+  assert.equal(usageTitle([first, past, reconnect], now), "Codex Usage (Next reset in 4h 51m)")
+  assert.equal(usageTitle([past, { ...account, windows: [weekly] }], now), "Codex Usage")
 })

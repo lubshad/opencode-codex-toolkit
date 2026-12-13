@@ -1,32 +1,13 @@
 import type { Plugin } from "@opencode/plugin"
 import type { ResetWindow } from "./quota-rpc"
 import type { AccountReadings } from "./account-readings"
-import { legacyMethod } from "./legacy-codex.ts"
+import { legacyMethod, parseJson, usageCap } from "./legacy-codex.ts"
 
 const provider = { providerID: "openai" }
-const caps = new Set([
-  "subscription_sharing_usage_limit_exceeded",
-  "subscription_sharing_workplace_individual_usage_limit_exceeded",
-  "usage_limit_reached",
-])
-
-function parse(body: string) {
-  try { return JSON.parse(body) } catch { return undefined }
-}
-
 const startupFrames = new Set(["response.created", "response.in_progress", "response.metadata"])
 
-function usageCap(payload: any) {
-  const error = payload?.error ?? payload?.response?.error ?? payload
-  if (![error?.code, error?.type, payload?.code].some(value => caps.has(value))) return
-  const now = Date.now()
-  const reset = [Number(error.resets_at) * 1000, now + Number(error.resets_in_seconds) * 1000]
-    .find(time => time > now && time <= 8.64e15)
-  return { reset }
-}
-
 function startupFrame(data: string): "startup" | ReturnType<typeof usageCap> {
-  const payload = parse(data)
+  const payload = parseJson(data)
   if (startupFrames.has(payload?.type)) return "startup"
   if (payload?.type === "error" || payload?.type === "response.failed") return usageCap(payload)
 }
@@ -34,7 +15,7 @@ function startupFrame(data: string): "startup" | ReturnType<typeof usageCap> {
 // Inspect only the startup frames. After any output or tool work, replaying a
 // request could duplicate it. The untouched branch streams through normally.
 async function earlyCap(response: Response) {
-  if (response.status >= 400) return usageCap(parse(await response.clone().text()))
+  if (response.status >= 400) return usageCap(parseJson(await response.clone().text()))
   const contentType = response.headers.get("content-type")
   if (!response.body || (contentType && !contentType.startsWith("text/event-stream"))) return
   const reader = response.clone().body!.getReader()

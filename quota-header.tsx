@@ -6,14 +6,14 @@ import { accountTransferIpc, setupAccountTransferDesktop } from "./account-trans
 import { exportErrors } from "./export-errors"
 import { accountImportMessage } from "./account-workflows"
 import { watchQuotaRuns } from "./quota-run-refresh"
-import { quotaBadge, quotaWindows, remaining as quotaRemaining, resetTime } from "./rune/quota-display.js"
+import { quotaBadge, quotaWindows, remaining as quotaRemaining, resetTime, usageTitle } from "./rune/quota-display.js"
 import { quotaAccountCache, quotaRefresh } from "./rune/quota-refresh.js"
 import { beginBrowserSignIn } from "./browser-sign-in"
 import { quotaRpc, type QuotaAccount, type QuotaStatus, type ResetWindow } from "./quota-rpc"
 import styles from "./quota-header.css?inline"
 
-function resetLabel(reset: number | null) {
-  const time = resetTime(reset, Date.now())
+function resetLabel(reset: number | null, now = Date.now()) {
+  const time = resetTime(reset, now)
   if (time.state === "unknown") return "Reset time unavailable"
   if (time.state === "passed") return "Reset time passed · awaiting update"
   return `Resets in ${time.duration}`
@@ -27,7 +27,7 @@ function checkedTime(timestamp: number) {
   })
 }
 
-function UsageWindow(props: { name: string; window: ResetWindow }) {
+function UsageWindow(props: { name: string; window: ResetWindow; now?: number }) {
   const remaining = () => quotaRemaining(props.window)
   return (
     <div class="codex-usage-window">
@@ -38,7 +38,7 @@ function UsageWindow(props: { name: string; window: ResetWindow }) {
       <Show when={remaining() != null}>
         <progress aria-label={`${props.name} quota remaining`} max={100} value={remaining() ?? 0} />
       </Show>
-      <div>{resetLabel(props.window.reset)}</div>
+      <div>{resetLabel(props.window.reset, props.now)}</div>
       <Show when={props.window.reset != null}>
         <small>Reset at {new Date(props.window.reset ?? 0).toLocaleString()}</small>
       </Show>
@@ -83,6 +83,7 @@ export default Plugin.define({
         const [feedback, setFeedback] = createSignal<Record<string, string | undefined>>({})
         const [transferStatus, setTransferStatus] = createSignal("")
         const [activeAccount, setActiveAccount] = createSignal(accountCache.getActive(input.session.server.id))
+        const [now, setNow] = createSignal(Date.now())
         const badge = () => quotaBadge(activeAccount())
 
         type RefreshOptions = { includeCreditExpiry?: boolean }
@@ -119,6 +120,7 @@ export default Plugin.define({
               setLoaded(true)
             }
             setLoadError(snapshot.error)
+            setNow(Date.now())
             runs.observed(snapshot.refreshAfterMs)
           }, { accounts: cached, active: cachedActive })
           onCleanup(data.on("credential.switched", event => {
@@ -157,6 +159,7 @@ export default Plugin.define({
             setTransferStatus("")
             return
           }
+          setNow(Date.now())
           const bounds = trigger.getBoundingClientRect()
           popover.style.setProperty("--codex-usage-top", `${bounds.bottom + 6}px`)
           popover.style.setProperty("--codex-usage-right", `${Math.max(8, innerWidth - bounds.right)}px`)
@@ -509,7 +512,7 @@ export default Plugin.define({
             <section ref={popover} popover="auto" aria-label="Codex Usage" class="codex-usage"
               on:beforetoggle={onPopoverToggle} on:pointerdown={dismissAccountMenu}>
               <header class="codex-usage-row">
-                <h2>Codex Usage</h2>
+                <h2>{usageTitle(accounts, now())}</h2>
                 <Show when={!empty()}>
                   <details name={accountMenuGroup} class="codex-usage-account-menu codex-usage-header-menu">
                     <summary aria-label="Codex Usage actions">⋯</summary>
@@ -585,10 +588,10 @@ export default Plugin.define({
                       </Show>
                       <Show when={account.state === "ready"}>
                           <Show when={windows().short}>
-                            {window => <UsageWindow name={`${windows().name} window`} window={window()} />}
+                            {window => <UsageWindow name={`${windows().name} window`} window={window()} now={now()} />}
                          </Show>
                           <Show when={windows().weekly} fallback={<small>Weekly limit unavailable</small>}>
-                           {window => <UsageWindow name="Weekly" window={window()} />}
+                           {window => <UsageWindow name="Weekly" window={window()} now={now()} />}
                          </Show>
                          <div class="codex-usage-row codex-usage-credits">
                            <span>Reset credits: {account.resetCredits ?? "N/A"}</span>

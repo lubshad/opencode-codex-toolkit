@@ -35,4 +35,26 @@ function resetTime(reset, now) {
     : hours > 0 ? `${hours}h ${minutes % 60}m` : `${minutes}m` }
 }
 
-module.exports = { quotaBadge, quotaWindows, remaining, resetTime }
+/** @param {readonly import("../quota-rpc").QuotaAccount[] | undefined} accounts @param {number} [now] */
+function nextReset(accounts, now = Date.now()) {
+  if (!accounts || accounts.length < 2) return undefined
+  let earliest = Infinity
+  for (const account of accounts) {
+    if (account.state !== "ready") continue
+    for (const window of account.windows ?? []) {
+      if (typeof window.reset !== "number" || !Number.isFinite(window.reset)) continue
+      if (window.reset < earliest && resetTime(window.reset, now).state === "pending") earliest = window.reset
+    }
+  }
+  if (!Number.isFinite(earliest)) return undefined
+  const time = resetTime(earliest, now)
+  return time.state === "pending" ? time.duration : undefined
+}
+
+/** @param {readonly import("../quota-rpc").QuotaAccount[] | undefined} accounts @param {number} [now] */
+function usageTitle(accounts, now = Date.now()) {
+  const duration = nextReset(accounts, now)
+  return duration ? `Codex Usage (Next reset in ${duration})` : "Codex Usage"
+}
+
+module.exports = { quotaBadge, quotaWindows, remaining, resetTime, nextReset, usageTitle }

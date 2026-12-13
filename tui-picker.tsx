@@ -2,7 +2,7 @@ import type { Plugin } from "@opencode/plugin/tui"
 import type { InputRenderable, ScrollBoxRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, type Accessor } from "solid-js"
-import { filterAccounts, pickerQuota } from "./tui-display"
+import { filterAccounts, pickerQuota, usageTitle } from "./tui-display"
 import type { QuotaAccount } from "./quota-rpc"
 
 export const usageActions = ["Add account", "Import accounts", "Export all"] as const
@@ -37,6 +37,7 @@ export function pickAccount(ctx: Plugin.Context, accounts: Accessor<readonly Quo
         const headings = new Set(accounts()?.filter(row => row.state === "ready").map(row => pickerQuota(row).window))
         return headings.size === 1 ? [...headings][0] : "Short"
       })
+      const heading = createMemo(() => usageTitle(accounts(), Date.now()))
       let search: InputRenderable | undefined
 
       onMount(() => {
@@ -86,9 +87,9 @@ export function pickAccount(ctx: Plugin.Context, accounts: Accessor<readonly Quo
 
       return (
         <box flexDirection="column" paddingX={2} paddingBottom={1}>
-          <box flexDirection="row" justifyContent="space-between">
-            <text fg={theme().text.base}><b>Codex Usage</b></text>
-            <text fg={theme().text.base} onMouseUp={openActions}>⋯ Actions</text>
+          <box flexDirection="row" justifyContent="space-between" gap={1}>
+            <text flexGrow={1} minWidth={0} wrapMode="none" truncate fg={theme().text.base}><b>{heading()}</b></text>
+            <text flexShrink={0} fg={theme().text.base} onMouseUp={openActions}>⋯ Actions</text>
           </box>
           <input ref={el => { search = el }} value={query()} placeholder="Search accounts…"
             textColor={theme().text.base} focusedTextColor={theme().text.base}

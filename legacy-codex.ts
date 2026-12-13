@@ -19,15 +19,23 @@ export async function savedLogin(ctx: Plugin.Context, id: string) {
 }
 
 const accountsCheck = "wham/accounts/check"
-type Endpoint = typeof accountsCheck | "wham/usage" | "wham/rate-limit-reset-credits" | "wham/rate-limit-reset-credits/consume" | "codex/images/generations" | "codex/images/edits"
+type Endpoint = typeof accountsCheck | "wham/usage" | "wham/rate-limit-reset-credits" | "wham/rate-limit-reset-credits/consume" | "codex/images/generations" | "codex/images/edits" | "codex/responses"
+
+function authHeaders(login: LegacyLogin, accept: string, hasBody: boolean) {
+  return {
+    authorization: `Bearer ${login.access}`,
+    accept,
+    originator: "opencode",
+    ...(login.accountID ? { "chatgpt-account-id": login.accountID } : {}),
+    ...(hasBody ? { "content-type": "application/json" } : {}),
+  }
+}
 
 async function api(login: LegacyLogin, endpoint: Endpoint, body?: object, signal?: AbortSignal) {
   const timeout = AbortSignal.timeout(endpoint === accountsCheck ? 3_000 : endpoint.startsWith("codex/images/") ? 30 * 60_000 : 15_000)
   const response = await fetch(`https://chatgpt.com/backend-api/${endpoint}`, {
     method: body ? "POST" : "GET", redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    headers: { authorization: `Bearer ${login.access}`, accept: "application/json", originator: "opencode",
-      ...(login.accountID ? { "chatgpt-account-id": login.accountID } : {}),
-      ...(body ? { "content-type": "application/json" } : {}) },
+    headers: authHeaders(login, "application/json", !!body),
     body: body ? JSON.stringify(body) : undefined,
   })
   if (!response.ok) {
@@ -98,4 +106,100 @@ export async function generateImage(login: LegacyLogin, prompt: string, referenc
   const encoded = result.data?.[0]?.b64_json
   if (typeof encoded !== "string" || !encoded.length) throw new Error("Codex did not return an image.")
   return Buffer.from(encoded, "base64")
+}
+
+const caps = new Set([
+  "subscription_sharing_usage_limit_exceeded",
+  "subscription_sharing_workplace_individual_usage_limit_exceeded",
+  "usage_limit_reached",
+])
+
+export function parseJson(body: string) {
+  try { return JSON.parse(body) } catch { return undefined }
+}
+
+export function usageCap(payload: any) {
+  const error = payload?.error ?? payload?.response?.error ?? payload
+  if (![error?.code, error?.type, payload?.code].some(value => caps.has(value))) return
+  const now = Date.now()
+  const reset = [Number(error.resets_at) * 1000, now + Number(error.resets_in_seconds) * 1000]
+    .find(time => time > now && time <= 8.64e15)
+  return { reset }
+}
+
+function retryAfterMs(response: Response, now: number) {
+  const header = response.headers.get("retry-after") ?? ""
+  const until = /^\d+$/.test(header) ? now + Number(header) * 1000 : Date.parse(header)
+  return until > now && until <= 8.64e15 ? until : undefined
+}
+
+export class CodexWarmError extends Error {
+  readonly status: number
+  readonly isCap: boolean
+  readonly capReset?: number
+
+  constructor(message: string, details: { status: number; isCap: boolean; capReset?: number }) {
+    super(message)
+    this.status = details.status
+    this.isCap = details.isCap
+    this.capReset = details.capReset
+  }
+}
+
+/** Sends a minimal stateless Codex response request to activate the account's 5-hour quota window. */
+export async function warmAccount(login: LegacyLogin, model: string, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(15_000)
+  const response = await fetch("https://chatgpt.com/backend-api/codex/responses", {
+    method: "POST",
+    redirect: "error",
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    headers: authHeaders(login, "text/event-stream", true),
+    body: JSON.stringify({
+      model,
+      instructions: "Reply with ok.",
+      input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] }],
+      store: false,
+      stream: true,
+    }),
+  })
+  if (!response.ok) {
+    const body = await response.text().catch(() => "")
+    const cap = usageCap(parseJson(body))
+    const isCap = response.status === 429 || !!cap
+    const capReset = cap?.reset ?? retryAfterMs(response, Date.now())
+    throw new CodexWarmError(`Codex codex/responses returned HTTP ${response.status}.`, {
+      status: response.status, isCap, capReset,
+    })
+  }
+  if (!response.body) return
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let pending = ""
+  let size = 0
+  try {
+    while (size < 256 * 1024) {
+      const { value, done } = await reader.read()
+      if (done) return
+      size += value.byteLength
+      pending += decoder.decode(value, { stream: true })
+      let boundary
+      while ((boundary = /\r\n\r\n|\n\n|\r\r/.exec(pending))) {
+        const frame = pending.slice(0, boundary.index)
+        pending = pending.slice(boundary.index + boundary[0].length)
+        const data = frame.split(/\r\n|\r|\n/).filter(line => line.startsWith("data:"))
+          .map(line => line.slice(5).trimStart()).join("\n")
+        if (!data || data === "[DONE]") continue
+        const payload = parseJson(data)
+        if (payload?.type === "response.completed") return
+        if (payload?.type === "error" || payload?.type === "response.failed") {
+          const cap = usageCap(payload)
+          throw new CodexWarmError("Codex warm response failed.", {
+            status: response.status, isCap: !!cap, capReset: cap?.reset,
+          })
+        }
+      }
+    }
+  } finally {
+    void reader.cancel().catch(() => {})
+  }
 }

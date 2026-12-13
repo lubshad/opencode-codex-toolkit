@@ -11,6 +11,7 @@
 - **[See quota at a glance](#read-quota-and-switch-accounts).** Check the active account, remaining quota, reset times, and available reset credits.
 - **[Manage and back up accounts](#manage-saved-accounts).** Add, reconnect, switch, rename, or remove sign-ins. Export selected accounts to one JSON file and import one or more backups at once.
 - **[Continue after a Codex cap](#when-an-account-hits-a-cap).** Switch to another eligible sign-in and retry supported requests when a recognized cap arrives before output starts.
+- **[Synchronize 5-hour cycles](#synchronized-5-hour-warming).** Warm all eligible Codex browser sign-ins together on the first primary OpenAI message of each 5-hour cycle so their windows reset at the same time.
 - **[Generate and edit images](#generate-or-edit-an-image).** Ask for an image or provide references for an edit. The `generate_image` tool uses included Codex usage and reports the saved file path.
 
 ![Codex Usage in OpenCode Desktop, showing quota windows and reset credits with account details masked.](docs/images/codex-usage-popover.png)
@@ -69,6 +70,7 @@ Use a Rune build with plugin contract **1.15 or newer** (for example, [dev-557](
 | [Manual quota reset](#redeem-a-reset-credit) | **Use a reset credit** | Redeems one available reset credit for the selected account after confirmation. |
 | [Account export and import](#move-a-saved-sign-in) | **Export account** in account actions, or **⋯ → Export all** / **Import accounts** in Codex Usage | Transfers saved ChatGPT sign-ins as native OpenCode JSON. |
 | [Automatic account rotation](#when-an-account-hits-a-cap) | OpenCode server | Retries supported Codex chat requests with another eligible account if a recognized subscription cap is returned before output begins. |
+| [Synchronized 5-hour warming](#synchronized-5-hour-warming) | OpenCode server | Sends a minimal background request for each ready Codex browser sign-in on the first primary OpenAI message of each 5-hour cycle so all accounts reset together. |
 | [Image generation and editing](#generate-or-edit-an-image) | `generate_image` session tool | Generates one image or edits using references in a background job. Reports the saved file path back to the session. |
 
 Rotation and `generate_image` run on the connected OpenCode server, where the server plugin and saved credentials must be available.
@@ -135,6 +137,12 @@ Rotation skips accounts with a known exhausted window and cools down a capped ac
 
 If you switch accounts while a request is in flight, a late cap still puts the original account on cooldown. The plugin leaves your newer selection in place and passes through the original cap instead of requesting a retry.
 
+## Synchronized 5-hour warming
+
+Codex’s 5-hour rate-limit window only begins counting down once an account sends a model request. To keep backup accounts from starting their timers hours later when rotation happens, the server plugin warms all ready `chatgpt-browser` sign-ins together in parallel on the first primary OpenAI request of each 5-hour cycle.
+
+Each non-active eligible account receives a minimal, stateless background request (`store: false`, `stream: true`) directly against the Codex Responses endpoint without blocking your message, changing the active OpenAI credential, or recording cooldowns if an account is capped. After warming, the plugin reads the reported 5-hour `primary_window` reset timestamps and aligns the shared `warm-cycle` timer to the latest 5-hour reset in the batch (falling back to 5 hours from the run, or 5 minutes if every attempt fails transiently). While that 5-hour cycle is active, rotating or sending further messages triggers no extra warming until the synchronized reset time passes.
+
 ## Generate or edit an image
 
 With a Codex browser sign-in active, ask in a session:
@@ -169,7 +177,7 @@ Without `path`, the output is saved under `~/.local/share/opencode/disk-tmp/open
 
 | Package export | File | Host |
 | --- | --- | --- |
-| `.` | `dist/index.js` (ESM) | OpenCode server: quota RPC, account rotation, image tool, and legacy profile cleanup. |
+| `.` | `dist/index.js` (ESM) | OpenCode server: quota RPC, account rotation, synchronized 5-hour warming, image tool, and legacy profile cleanup. |
 | `./gui-experimental` | `dist/gui-experimental.cjs` (CommonJS) | OpenCode Desktop (Electron): session header, account controls, and native import/export dialogs. |
 | `./tui` | `dist/tui.js` (ESM) | OpenCode terminal: prompt footer, `/codex` picker, and keyboard account actions. |
 
