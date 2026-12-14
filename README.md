@@ -71,7 +71,7 @@ Use a Rune build with plugin contract **1.15 or newer** (for example, [dev-557](
 | [Account export and import](#move-a-saved-sign-in) | **Export account** in account actions, or **⋯ → Export all** / **Import accounts** in Codex Usage | Transfers saved ChatGPT sign-ins as native OpenCode JSON. |
 | [Automatic account rotation](#when-an-account-hits-a-cap) | OpenCode server | Retries supported Codex chat requests with another eligible account if a recognized subscription cap is returned before output begins. |
 | [Synchronized 5-hour warming](#synchronized-5-hour-warming) | OpenCode server | Sends a minimal background request for each ready Codex browser sign-in on the first primary OpenAI message of each 5-hour cycle so all accounts reset together. |
-| [Image generation and editing](#generate-or-edit-an-image) | `generate_image` session tool | Generates one image or edits using references in a background job. Reports the saved file path back to the session. |
+| [Image generation and editing](#generate-or-edit-an-image) | `generate_image` session tool | Generates or edits one image and returns the saved PNG path directly. |
 
 Rotation and `generate_image` run on the connected OpenCode server, where the server plugin and saved credentials must be available.
 
@@ -149,7 +149,7 @@ With a Codex browser sign-in active, ask in a session:
 
 > Generate a watercolor image of a lighthouse at dusk and save it to `art/lighthouse.png`.
 
-For an edit, ask for the changes and provide a reference path or URL. The toolkit exposes `generate_image` directly to the agent. It uses only the active Codex browser (legacy) sign-in, regardless of the chat provider. If no compatible sign-in is active, it returns an error without sending an image request. It never falls back to OpenCode’s billed image route. If OpenCode exposes `experimental_image_generate` in the plugin tool registry, the toolkit routes that name through the same handler. Wait for the session message containing **Saved image:** and the final path, or an error. Do not poll or resubmit while the job is running.
+For an edit, ask for the changes and provide a reference path or URL. The toolkit exposes `generate_image` directly to the agent. It uses only the active Codex browser (legacy) sign-in, regardless of the chat provider. If no compatible sign-in is active, it returns an error without sending an image request. It never falls back to OpenCode’s billed image route. If OpenCode exposes `experimental_image_generate` in the plugin tool registry, the toolkit routes that name through the same handler. The tool stays open until it returns **Saved image:** with the final path or reports an error. Stopping the session cancels the in-progress request.
 
 | Input | Behavior |
 | --- | --- |

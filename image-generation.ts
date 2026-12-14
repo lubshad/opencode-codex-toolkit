@@ -78,7 +78,7 @@ export async function setupImageGeneration(ctx: Plugin.Context) {
     const names = editor.get(alias) ? [toolName, alias] : [toolName]
     for (const name of names) editor.add({
       name, options: { codemode: false },
-      description: "Generate or edit one image when the user requests it, using only the active Codex browser sign-in. Wait for the background job result; do not poll or repeat.",
+      description: "Generate or edit one image when the user requests it, using only the active Codex browser sign-in. Returns the saved PNG path when complete.",
       input: { type: "object", required: ["prompt"], additionalProperties: false, properties: {
         prompt: { type: "string", minLength: 1 }, images: { type: "array", minItems: 1, maxItems: 8, items: { type: "string", minLength: 1 } },
         path: { type: "string", minLength: 1, description: "Optional output path, relative to the session or absolute. Saved with a .png extension." },
@@ -102,12 +102,10 @@ export async function setupImageGeneration(ctx: Plugin.Context) {
         await authorize(toolName, `codex/${active.label}`)
         const session = await ctx.session.get({ sessionID: context.sessionID })
         const cwd = await realpath(session.location.directory)
-        // The invocation owns preparation. Once acknowledged, the job outlives
-        // the invocation; only plugin shutdown cancels the background work.
-        const preparing = AbortSignal.any([context.signal, shutdown.signal])
-        preparing.throwIfAborted()
+        const signal = AbortSignal.any([context.signal, shutdown.signal])
+        signal.throwIfAborted()
         const references: Awaited<ReturnType<typeof reference>>[] = []
-        for (const source of request.images ?? []) references.push(await reference(source, cwd, authorize, preparing))
+        for (const source of request.images ?? []) references.push(await reference(source, cwd, authorize, signal))
         const job = `image_${randomUUID()}`
         const work = join(outputRoot, context.sessionID, job)
         const target = request.path ? resolve(cwd, request.path) : join(work, "image")
@@ -117,25 +115,18 @@ export async function setupImageGeneration(ctx: Plugin.Context) {
           if (outside(cwd, parent)) await authorize("external_directory", parent)
           await authorize("edit", file)
         }
-        preparing.throwIfAborted()
-        const run = async () => {
-          const bytes = await generateImage(login, request.prompt, references, shutdown.signal)
-          shutdown.signal.throwIfAborted()
-          if (format(bytes) !== "png") throw new Error("Codex did not return the requested PNG. No image was saved.")
-          await mkdir(parent, { recursive: true, ...(request.path ? {} : { mode: 0o700 }) })
-          const temp = join(parent, `.${job}.tmp`)
-          try {
-            await writeFile(temp, bytes, { flag: "wx", mode: 0o600, signal: shutdown.signal })
-            shutdown.signal.throwIfAborted()
-            await rename(temp, file)
-          } finally { await rm(temp, { force: true }) }
-          return `Saved image: ${file}`
-        }
-        void run().catch(error => `Image generation failed: ${error.message}`).then(text =>
-          ctx.session.synthetic({ sessionID: context.sessionID, description: "Image generation",
-            text: `${active.label}: ${text}`, metadata: { source: toolName, jobID: job } })
-        ).catch(error => console.error(`Could not deliver image job ${job}: ${error.message}`))
-        return { output: `Image job ${job} started with ${active.label}. The session will be notified when it finishes. Do not poll or retry.` }
+        signal.throwIfAborted()
+        const bytes = await generateImage(login, request.prompt, references, signal)
+        signal.throwIfAborted()
+        if (format(bytes) !== "png") throw new Error("Codex did not return the requested PNG. No image was saved.")
+        await mkdir(parent, { recursive: true, ...(request.path ? {} : { mode: 0o700 }) })
+        const temp = join(parent, `.${job}.tmp`)
+        try {
+          await writeFile(temp, bytes, { flag: "wx", mode: 0o600, signal })
+          signal.throwIfAborted()
+          await rename(temp, file)
+        } finally { await rm(temp, { force: true }) }
+        return { output: `${active.label}: Saved image: ${file}` }
       },
     })
   })
