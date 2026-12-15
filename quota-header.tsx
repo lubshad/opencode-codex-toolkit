@@ -1,4 +1,5 @@
-import { Plugin, Slot, Style } from "@opencode/plugin/gui"
+import { AnalyticsPanel } from "./analytics-panel"
+import { Panel, Plugin, Slot, Style } from "@opencode/plugin/gui"
 import { signInTarget, redeemResetCredit, replaceSignIn } from "./account-operations"
 import { createEffect, createSignal, For, getOwner, onCleanup, onMount, runWithOwner, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
@@ -61,6 +62,13 @@ export default Plugin.define({
     const ui = ctx.ui
     const accountCache = quotaAccountCache()
     ctx.add(Style, styles)
+    const analytics = { id: "analytics", title: "Codex Usage" }
+    ctx.add(Panel, {
+      id: analytics.id, region: "side", width: 600,
+      mobile: { title: analytics.title, order: 90, kind: "menu" },
+      list: ({ open }) => open.includes(analytics.id) ? [analytics] : [],
+      render: props => <AnalyticsPanel {...props} />,
+    })
     ctx.add(Slot, {
       at: "session.header",
       render(input) {
@@ -514,6 +522,11 @@ export default Plugin.define({
               <header class="codex-usage-row">
                 <h2>{usageTitle(accounts, now())}</h2>
                 <Show when={!empty()}>
+                  <ui.IconButton icon="arrow-up-right" variant="ghost" size="small" label="Open token usage sidebar"
+                    onClick={() => {
+                      popover.hidePopover()
+                      ctx.layout.open(`${ctx.id}:${analytics.id}`, input.session)
+                    }} />
                   <details name={accountMenuGroup} class="codex-usage-account-menu codex-usage-header-menu">
                     <summary aria-label="Codex Usage actions">⋯</summary>
                     <div class="codex-usage-menu-items">

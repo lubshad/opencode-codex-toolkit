@@ -28,6 +28,17 @@ export type ReconnectPlan = { newID: string; label: string; replace: boolean; ac
 export type MatchRequest = { attemptLabel: string } | { newID: string; sourceID: string }
 export type MatchPlan = { newID: string; label: string; oldID?: string; activate?: boolean; skip?: boolean }
 
+export type TokenHistory = {
+  today: string
+  refreshAfterMs: number
+  accounts: {
+    id: string
+    label: string
+    stale: boolean
+    days: { date: string; tokens: number }[]
+  }[]
+}
+
 export type QuotaStatus = { codexAvailable: boolean; accounts: QuotaAccount[]; refreshAfterMs?: number }
 
 const bundle = { type: "string", maxLength: transferLimit } as const
@@ -66,6 +77,25 @@ const quotaAccounts = {
 export const quotaRpc = Rpc.define({
   id: "opencode-codex-toolkit.quota",
   methods: {
+    history: {
+      input: { type: "object", additionalProperties: false },
+      output: {
+        type: "object", required: ["today", "refreshAfterMs", "accounts"],
+        properties: {
+          today: { type: "string" }, refreshAfterMs: { type: "integer", minimum: 0 },
+          accounts: { type: "array", items: {
+            type: "object", required: ["id", "label", "stale", "days"],
+            properties: {
+              id: { type: "string" }, label: { type: "string" }, stale: { type: "boolean" },
+              days: { type: "array", items: {
+                type: "object", required: ["date", "tokens"],
+                properties: { date: { type: "string" }, tokens: { type: "integer", minimum: 0 } },
+              } },
+            },
+          } },
+        },
+      },
+    },
     accounts: {
       input: { type: "object", additionalProperties: false },
       output: quotaAccounts,

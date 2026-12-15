@@ -105,6 +105,16 @@ Chat, quota, reset credits, and images use the same OpenCode credential. An exis
 
 Keep the server plugin and Rune companion on matching versions. Choose **Reconnect** and sign in to the intended workspace. If the verified email and workspace ID match the selected sign-in, the new credential replaces it and keeps its name. The toolkit remembers the last verified email and workspace ID so it can match expired sign-ins. If either differs or the match cannot be verified, the new account is saved separately. **Add account** updates a single verified match and preserves its saved name. Different workspaces stay separate. Existing duplicates are not merged automatically.
 
+## Token usage sidebar
+
+In Rune or Electron, open **Codex Usage → ↗**. The donut shows each account's share of the selected month's reported tokens. Stacked bars show daily totals; the account rows use a common scale. Hover a bar to compare the same day across accounts. Use the month arrows to browse available history.
+
+The model dropdown under **Est. monthly cost** applies one pricing scenario to the whole month, every account and the peak day. Each desktop app remembers its selection. Changing it recalculates locally and does not switch the chat model. Hover over a daily bar for that day's estimate.
+
+These are USD estimates, not subscription charges. Codex reports total tokens, so the calculation assumes **80% cached input, 15% uncached input and 5% output** for every account. It uses [OpenAI short-context API prices](https://developers.openai.com/api/docs/pricing/) checked December 15, 2026, without extras such as tools or cache writes. For example, GPT-6.3 Astra uses $3.52 per million tokens under that assumption. A missing report shows a dash instead of a zero cost.
+
+The sidebar reads Codex profile history at most once per saved browser sign-in per server calendar day, on demand. The server stores daily counts across restarts, merges corrections, and retains previous data if a refresh fails. OpenAI can report usage several days late. Gray marks indicate missing reports, not zero usage. Totals include only reported values and the daily average divides by the number of dates with at least one report. Removing an account clears its cached history.
+
 ## Read quota and switch accounts
 
 The Desktop badge shows the active sign-in and its shortest window with a known remaining percentage. During an OpenAI run the Desktop badge and terminal footer refresh **only the active account** when its cached reading expires, even with account details closed. They check once more on completion, failure, or interruption and stop polling when idle. Opening the popover or `/codex` fetches all accounts and credit details.

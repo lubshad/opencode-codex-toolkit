@@ -19,7 +19,7 @@ export async function savedLogin(ctx: Plugin.Context, id: string) {
 }
 
 const accountsCheck = "wham/accounts/check"
-type Endpoint = typeof accountsCheck | "wham/usage" | "wham/rate-limit-reset-credits" | "wham/rate-limit-reset-credits/consume" | "codex/images/generations" | "codex/images/edits" | "codex/responses"
+type Endpoint = typeof accountsCheck | "wham/profiles/me" | "wham/usage" | "wham/rate-limit-reset-credits" | "wham/rate-limit-reset-credits/consume" | "codex/images/generations" | "codex/images/edits" | "codex/responses"
 
 function authHeaders(login: LegacyLogin, accept: string, hasBody: boolean) {
   return {
@@ -43,6 +43,22 @@ async function api(login: LegacyLogin, endpoint: Endpoint, body?: object, signal
     throw new Error(`Codex ${endpoint} returned HTTP ${response.status}.`)
   }
   return response.json()
+}
+
+export async function readDailyUsage(login: LegacyLogin) {
+  const data = await api(login, "wham/profiles/me")
+  const buckets = data?.stats?.daily_usage_buckets
+  if (!Array.isArray(buckets)) throw new Error("Daily token history unavailable.")
+  const days: Record<string, number> = {}
+  for (const bucket of buckets) {
+    const date = bucket?.start_date
+    if (typeof date !== "string" || !/^\d{4}-\d\d-\d\d$/.test(date) ||
+      !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date ||
+      !Number.isSafeInteger(bucket.tokens) || bucket.tokens < 0 || date in days)
+      throw new Error("Invalid daily token history.")
+    days[date] = bucket.tokens
+  }
+  return days
 }
 
 export async function readUsage(login: LegacyLogin, signal?: AbortSignal) {
