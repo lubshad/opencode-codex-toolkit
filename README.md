@@ -9,6 +9,7 @@
 ## What you can do
 
 - **[See quota at a glance](#read-quota-and-switch-accounts).** Check the active account, remaining quota, reset times, and available reset credits.
+- **[Compare monthly token usage](#token-usage-sidebar).** Open the desktop sidebar to see daily charts, account totals and estimated API costs for a selected model.
 - **[Manage and back up accounts](#manage-saved-accounts).** Add, reconnect, switch, rename, or remove sign-ins. Export selected accounts to one JSON file and import one or more backups at once.
 - **[Continue after a Codex cap](#when-an-account-hits-a-cap).** Switch to another eligible sign-in and retry supported requests when a recognized cap arrives before output starts.
 - **[Synchronize 5-hour cycles](#synchronized-5-hour-warming).** Warm all eligible Codex browser sign-ins together on the first primary OpenAI message of each 5-hour cycle so their windows reset at the same time.
@@ -108,6 +109,10 @@ Keep the server plugin and Rune companion on matching versions. Choose **Reconne
 ## Token usage sidebar
 
 In Rune or Electron, open **Codex Usage → ↗**. The donut shows each account's share of the selected month's reported tokens. Stacked bars show daily totals; the account rows use a common scale. Hover a bar to compare the same day across accounts. Use the month arrows to browse available history.
+
+![Codex Usage sidebar in Rune with a monthly token breakdown, daily charts and estimated costs for six sample accounts.](https://raw.githubusercontent.com/lubshad/opencode-codex-toolkit/main/docs/images/codex-usage-sidebar.png)
+
+*Rune with sample accounts. The right column shows estimated API costs for the selected model.*
 
 The model dropdown under **Est. monthly cost** applies one pricing scenario to the whole month, every account and the peak day. Each desktop app remembers its selection. Changing it recalculates locally and does not switch the chat model. Hover over a daily bar for that day's estimate.
 
