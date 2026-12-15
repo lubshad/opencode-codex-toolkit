@@ -65,7 +65,7 @@ Use a Rune build with plugin contract **1.15 or newer** (for example, [dev-557](
 | --- | --- | --- |
 | [Terminal usage picker](#terminal-codex-usage) | `/codex` or command palette → **Codex Usage** | Search saved accounts, inspect quota bars, and manage accounts by keyboard. |
 | [Quota badge and account switching](#read-quota-and-switch-accounts) | Desktop session header | Shows the active sign-in, short and weekly quota windows when available, reset times, and reset-credit availability. Select another saved browser sign-in for the server. |
-| [Browser sign-in and migration](#add-or-migrate-an-account) | **Codex Usage → ⋯ → Add account** or **Reconnect** | Adds a native OpenCode browser credential, supports a manual redirect for remote sign-in, and verifies a replacement before retiring an older credential. |
+| [Browser sign-in and migration](#add-or-migrate-an-account) | **Codex Usage → ⋯ → Add account** or **Reconnect** | Adds a native OpenCode browser credential, supports a manual redirect for remote sign-in, and automatically replaces the selected sign-in only on a verified match. |
 | [Account management](#manage-saved-accounts) | An account’s **⋯** menu or TUI details | Renames a saved sign-in or removes it from the connected server after confirmation. |
 | [Manual quota reset](#redeem-a-reset-credit) | **Use a reset credit** | Redeems one available reset credit for the selected account after confirmation. |
 | [Account export and import](#move-a-saved-sign-in) | **Export account** in account actions, or **⋯ → Export all** / **Import accounts** in Codex Usage | Transfers saved ChatGPT sign-ins as native OpenCode JSON. |
@@ -88,7 +88,7 @@ The header menu has **Add account**, **Import accounts**, and **Export all**. An
 
 The prompt footer shows `Codex · Work · 5h 72%` for the active account. If the 5h reading is unavailable, it shows the weekly reading instead (for example, `Codex · Work · Weekly 84%`). If neither is known, it shows only `Codex · Work`. Open `/codex`, type to filter, and use **↑/↓** and **Enter** to inspect an account without switching. **Esc** returns to the picker, then to the prompt.
 
-Details show 5h and weekly **remaining** bars, local reset times, last check, credits, and expiry when reported. An unknown 5h reading appears as `5h: n/a`. **PgUp/PgDn** scroll details in short terminals. Select a command with **↑/↓** and **Enter**: switch, export, reconnect, rename, remove, verify and replace an older sign-in, or redeem a credit, as applicable. Removal, replacement, and redemption require confirmation.
+Details show 5h and weekly **remaining** bars, local reset times, last check, credits, and expiry when reported. An unknown 5h reading appears as `5h: n/a`. **PgUp/PgDn** scroll details in short terminals. Select a command with **↑/↓** and **Enter**: switch, export, reconnect, rename, remove, verify and replace an older sign-in, or redeem a credit, as applicable. Manual removal, manual replacement, and redemption require confirmation.
 
 In the picker, click **⋯ Actions** or press **Ctrl+G** for **Add account**, **Import accounts**, and **Export all**. For remote browser sign-in, paste the full redirect URL. If a paste is rejected while authorization is pending, correct it in the same attempt.
 
@@ -103,7 +103,7 @@ In the picker, click **⋯ Actions** or press **Ctrl+G** for **Add account**, **
 
 Chat, quota, reset credits, and images use the same OpenCode credential. An existing Codex browser sign-in needs no second login or linked profile. Older token-sharing and device-code credentials show **Reconnect** and are excluded from automatic rotation.
 
-To migrate, choose **Reconnect** on the old account and sign in to the intended workspace. The browser may use the account that is already signed in. **Verify and replace old sign-in** appears only when exactly one verified browser credential matches both the old email and the recorded workspace. An email alone never enables removal. Check the email and workspace in the confirmation before replacing the old sign-in. If the workspace is unknown or there is no unique match, the old sign-in stays saved.
+Choose **Reconnect** and sign in to the intended workspace. If the verified email and workspace ID match the selected sign-in, the new credential replaces it and keeps its name. The toolkit remembers the last verified email and workspace ID so it can match expired sign-ins. If either differs or the match cannot be verified, the new account is saved separately. **Add account** always adds a sign-in. Existing duplicates are not merged automatically.
 
 ## Read quota and switch accounts
 

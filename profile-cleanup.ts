@@ -14,7 +14,7 @@ export function watchProfileRemoval(ctx: Plugin.Context, directory = profilesDir
   async function reconcile() {
     try {
       const accounts = new Map<string, boolean>()
-      for (const prefix of ["profile/", "quota/", "credit-expiry/"]) {
+      for (const prefix of ["profile/", "identity/", "quota/", "credit-expiry/"]) {
         let after: string | undefined
         do {
           const page = await ctx.storage.scan({ prefix, after, limit: 100 })
@@ -35,6 +35,7 @@ export function watchProfileRemoval(ctx: Plugin.Context, directory = profilesDir
         // Only profile/ entries link this server's credential to a legacy directory.
         // Another server sharing HOME can have folders absent from our credential list.
         if (hasProfile) await rm(join(directory, profileName(id)), { recursive: true, force: true, maxRetries: 3 })
+        await ctx.storage.remove(`identity/${id}`)
         await readings.remove(id)
         if (hasProfile) await ctx.storage.remove(`profile/${id}`)
       }

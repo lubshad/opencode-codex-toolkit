@@ -6,6 +6,19 @@ import { quotaRpc, type QuotaAccount } from "./quota-rpc"
 import { exportErrors } from "./export-errors"
 
 export async function setupQuotaStatus(ctx: Plugin.Context, readings = accountReadings(ctx.storage)) {
+  // Keep verified identity separate from legacy profile links, which own on-disk directories.
+  async function remembered(id: string, email?: string, workspace?: string) {
+    try {
+      const saved = await ctx.storage.get(`identity/${id}`) ?? await ctx.storage.get(`profile/${id}`)
+      if (typeof saved !== "string") return ""
+      const [previousEmail, previousWorkspace] = JSON.parse(saved)
+      if (typeof previousEmail === "string" && previousEmail && typeof previousWorkspace === "string" && previousWorkspace &&
+          (!email || previousEmail === email) && (!workspace || previousWorkspace === workspace))
+        return JSON.stringify([previousEmail, previousWorkspace])
+    } catch { /* Missing or invalid storage cannot establish identity. */ }
+    return ""
+  }
+
   async function accounts(activeOnly = false, includeCreditExpiry = false) {
     const [integration, active] = await Promise.all([ctx.integration.get({ integrationID: "openai" }), ctx.integration.connection.active("openai")])
     const activeID = active?.type === "credential" ? active.id : undefined
@@ -17,26 +30,22 @@ export async function setupQuotaStatus(ctx: Plugin.Context, readings = accountRe
         state: "reconnect", identity: "", description: "", windows: [], resetCredits: null, exportable: false }
       const value = await ctx.integration.connection.resolve(account).catch(() => undefined)
       const login = legacyLogin(value)
-      if (!value || value.type !== "oauth") return { ...row, state: "unavailable", description: "Could not read sign-in. Retry or reconnect." }
+      if (!value || value.type !== "oauth") return { ...row, identity: await remembered(account.id),
+        state: "unavailable", description: "Could not read sign-in. Retry or reconnect." }
       row.exportable = !!accountBackupEntry(row, value)
+      const emailHint = typeof value.metadata?.email === "string" ? value.metadata.email.toLowerCase() : ""
+      const workspaceHint = typeof value.metadata?.accountID === "string" ? value.metadata.accountID : ""
       if (!login) {
-        // A previously confirmed profile identifies the workspace during migration.
-        // It is never used for tokens, quota or images.
-        const old = await ctx.storage.get(`profile/${account.id}`)
-        const email = typeof value.metadata?.email === "string" ? value.metadata.email.toLowerCase() : ""
-        let identity = email ? JSON.stringify([email, ""]) : ""
-        if (typeof old === "string" && old.startsWith("[")) {
-          try {
-            const [previousEmail, workspace] = JSON.parse(old)
-            if ((!email || previousEmail === email) && typeof previousEmail === "string" && typeof workspace === "string")
-              identity = JSON.stringify([previousEmail, workspace])
-          } catch { /* An invalid old profile link cannot establish workspace identity. */ }
-        }
+        const identity = await remembered(account.id, emailHint, workspaceHint) || (emailHint ? JSON.stringify([emailHint, ""]) : "")
         return { ...row, identity, description: "Reconnect with Codex browser (legacy)." }
       }
       try {
         const { identity, accountID, email, plan, windows, resetCredits, observed, creditExpiry } =
           await readings.read(account.id, login, includeCreditExpiry)
+        try {
+          const key = `identity/${account.id}`
+          if (await ctx.storage.get(key) !== identity) await ctx.storage.set(key, identity)
+        } catch { /* Storage failure must not hide a live quota reading. */ }
         const workspaceName = plan === "team" || plan === "business"
           ? await readings.workspaceName(account.id, { ...login, accountID }) : undefined
         const summary = [email, workspaceName ?? plan].filter(Boolean).join(" · ")
@@ -45,7 +54,8 @@ export async function setupQuotaStatus(ctx: Plugin.Context, readings = accountRe
           ...(workspaceName ? { workspaceName } : {}),
           windows, resetCredits, creditExpiry, observed, state: "ready" }
       } catch {
-        return { ...row, state: "unavailable", description: "Could not verify usage. Retry or reconnect." }
+        return { ...row, identity: await remembered(account.id, emailHint, workspaceHint),
+          state: "unavailable", description: "Could not verify usage. Retry or reconnect." }
       }
     }))
     for (const old of rows) {

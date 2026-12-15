@@ -498,6 +498,39 @@ test("Add account starts the routed browser method, retries a redirect and refre
   expect(rune.calls.at(-1)?.[2]).toEqual({ activeOnly: false, includeCreditExpiry: true })
 })
 
+test("Reconnect replaces only the selected matching account and keeps other sign-ins separate", async () => {
+  const identity = JSON.stringify(["owner@example.test", "work"])
+  for (const [previous, email, workspace, replace] of [
+    [identity, "owner@example.test", "work", true],
+    [identity, "owner@example.test", "personal", false],
+    [identity, "other@example.test", "work", false],
+    ["", "owner@example.test", "work", false],
+  ] as const) {
+    const old = { ...account("Old", true), identity: previous, state: "unavailable" }
+    const duplicate = { ...account("Existing", false), identity }
+    const fresh = { ...account("New", false), email, identity: JSON.stringify([email, workspace]) }
+    const writes: unknown[] = []
+    const rune = mount((_, method) => method === "accounts" ? ok([old, duplicate, fresh]) : ok({ accounts: [old, duplicate] }),
+      async (method, path, body) => {
+        if (path.endsWith("/oauth")) {
+          fresh.label = body.label
+          return { ok: true, json: { data: { attemptID: "attempt", url: "https://example.test/login" } } }
+        }
+        if (method === "GET") return { ok: true, json: { data: { status: "complete" } } }
+        writes.push([method, path, body])
+        return { ok: true }
+      })
+    await rune.trigger()
+    await rune.nodes().find(node => node.text === "Reconnect")!.onPress!()
+    await [...rune.timers][0]()
+    expect(writes).toEqual(replace ? [
+      ["PATCH", "/api/credential/New", { label: "Old" }],
+      ["POST", "/api/credential/New/activate", null],
+      ["DELETE", "/api/credential/Old", null],
+    ] : [["PATCH", "/api/credential/New", { label: email }]])
+  }
+})
+
 test("a late reconnect attempt is cancelled on its original server after navigation", async () => {
   const requests: any[][] = []
   let resolve!: (value: unknown) => void
@@ -513,7 +546,7 @@ test("a late reconnect attempt is cancelled on its original server after navigat
   resolve({ ok: true, json: { data: { attemptID: "late", url: "https://example.test", paste: true } } })
   await start
   expect(rune.urls).toEqual([])
-  expect(requests[0][2]).toEqual({ methodID: "chatgpt-browser", label: "Old (browser)" })
+  expect(requests[0][2]).toEqual({ methodID: "chatgpt-browser", label: expect.stringMatching(/^Codex /) })
   expect(requests.at(-1)).toEqual(["DELETE", "/api/integration/openai/connect/oauth/late", null,
     { server: "server-a", directory: "/a", timeout: 30 }])
 })

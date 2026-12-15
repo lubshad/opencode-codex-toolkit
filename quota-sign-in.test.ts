@@ -66,6 +66,7 @@ test("one browser credential serves quota, transfers, credit resets and images w
   const login = { access: "test-access", accountID: "workspace" }
   const value = { type: "oauth", access: login.access, refresh: "test-refresh", expires: 100, methodID: "chatgpt-browser",
     metadata: { accountID: login.accountID } }
+  let expired = false
   let oldEmail = "different@example.test"
   let oldRefresh = value.refresh
   let handlers!: {
@@ -122,7 +123,7 @@ test("one browser credential serves quota, transfers, credit resets and images w
     const store = new Map()
     const setup = () => setupQuotaStatus({
       integration: { get: async () => ({ data: { connections: credentials } }), connection: {
-        active: async () => credentials[0], resolve: async (account: { id: string }) => account.id === "browser" ? value :
+        active: async () => credentials[0], resolve: async (account: { id: string }) => account.id === "browser" ? (expired ? undefined : value) :
           { ...value, refresh: oldRefresh, methodID: "chatgpt-token-sharing", metadata: { email: oldEmail } },
       } },
       storage: { get: async (key: string) => store.get(key), set: async (key: string, value: unknown) => store.set(key, value),
@@ -139,6 +140,11 @@ test("one browser credential serves quota, transfers, credit resets and images w
     await setup()
     assert.equal((await handlers.status({ includeCreditExpiry: true })).accounts[0].creditExpiry, expiry)
     assert.equal(detailReads, 1)
+    expired = true
+    const unavailable = (await handlers.status({})).accounts[0]
+    assert.equal(unavailable.state, "unavailable")
+    assert.equal(unavailable.identity, ready.identity)
+    expired = false
     assert.equal(ready.summary, "owner@example.test · plus")
     assert.match(ready.description, /workspace/)
     assert.equal(ready.windows[0].remaining, 90)
