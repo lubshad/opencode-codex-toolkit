@@ -103,7 +103,7 @@ In the picker, click **⋯ Actions** or press **Ctrl+G** for **Add account**, **
 
 Chat, quota, reset credits, and images use the same OpenCode credential. An existing Codex browser sign-in needs no second login or linked profile. Older token-sharing and device-code credentials show **Reconnect** and are excluded from automatic rotation.
 
-Choose **Reconnect** and sign in to the intended workspace. If the verified email and workspace ID match the selected sign-in, the new credential replaces it and keeps its name. The toolkit remembers the last verified email and workspace ID so it can match expired sign-ins. If either differs or the match cannot be verified, the new account is saved separately. **Add account** always adds a sign-in. Existing duplicates are not merged automatically.
+For automatic replacement, update the server plugin and your Rune companion to 0.7.3 or later. Choose **Reconnect** and sign in to the intended workspace. If the verified email and workspace ID match the selected sign-in, the new credential replaces it and keeps its name. The toolkit remembers the last verified email and workspace ID so it can match expired sign-ins. If either differs or the match cannot be verified, the new account is saved separately. **Add account** always adds a sign-in. Existing duplicates are not merged automatically.
 
 ## Read quota and switch accounts
 

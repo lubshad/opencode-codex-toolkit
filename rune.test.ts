@@ -1,3 +1,5 @@
+import { reconnectPlan } from "./quota-status"
+import type { QuotaAccount, ReconnectRequest } from "./quota-rpc"
 import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { runInNewContext } from "node:vm"
@@ -510,7 +512,9 @@ test("Reconnect replaces only the selected matching account and keeps other sign
     const duplicate = { ...account("Existing", false), identity }
     const fresh = { ...account("New", false), email, identity: JSON.stringify([email, workspace]) }
     const writes: unknown[] = []
-    const rune = mount((_, method) => method === "accounts" ? ok([old, duplicate, fresh]) : ok({ accounts: [old, duplicate] }),
+    const rune = mount((_, method, input) => method === "reconnectPlan"
+      ? ok(reconnectPlan([old, duplicate, fresh] as QuotaAccount[], input as ReconnectRequest))
+      : ok({ accounts: [old, duplicate] }),
       async (method, path, body) => {
         if (path.endsWith("/oauth")) {
           fresh.label = body.label

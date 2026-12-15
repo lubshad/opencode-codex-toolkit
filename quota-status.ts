@@ -2,8 +2,21 @@ import type { Plugin } from "@opencode/plugin"
 import { accountBackupEntry, transferLimit } from "./account-transfer"
 import { legacyLogin, redeemCredit, savedLogin } from "./legacy-codex"
 import { accountReadings } from "./account-readings"
-import { quotaRpc, type QuotaAccount } from "./quota-rpc"
+import { quotaRpc, type QuotaAccount, type ReconnectPlan, type ReconnectRequest } from "./quota-rpc"
 import { exportErrors } from "./export-errors"
+
+export function reconnectPlan(rows: QuotaAccount[], { id, identity, attemptLabel }: ReconnectRequest): ReconnectPlan {
+  const old = rows.find(row => row.id === id)
+  const candidates = rows.filter(row => row.label === attemptLabel && row.id !== id)
+  if (candidates.length !== 1) throw new Error("Cannot identify new credential.")
+  const next = candidates[0]
+  // The client's snapshot only guards against a changed selection. Both identities come from the server.
+  if (old && old.identity && old.identity === identity && next.state === "ready" && next.identity === old.identity) {
+    const [email, workspace] = JSON.parse(old.identity)
+    if (email && workspace) return { newID: next.id, label: old.label, replace: true, activate: old.active }
+  }
+  return { newID: next.id, label: next.email || "Codex (browser)", replace: false, activate: false }
+}
 
 export async function setupQuotaStatus(ctx: Plugin.Context, readings = accountReadings(ctx.storage)) {
   // Keep verified identity separate from legacy profile links, which own on-disk directories.
@@ -93,6 +106,7 @@ export async function setupQuotaStatus(ctx: Plugin.Context, readings = accountRe
       const refreshAfterMs = readings.refreshAfterMs(active?.id)
       return { codexAvailable: true, accounts: rows, refreshAfterMs }
     },
+    reconnectPlan: async input => reconnectPlan(await accounts(), input as ReconnectRequest),
     switchAccount: async input => {
       const { id } = input as { id: string }
       await savedLogin(ctx, id)

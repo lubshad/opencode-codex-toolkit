@@ -85,7 +85,7 @@ module.exports = function accountActions(ctx, { current, rpc, refresh, changed }
     Dialog.Open("connect")
     try {
       const server = client(target)
-      const attempt = await beginBrowserSignIn(server.oauth, account && { account, accounts: server.accounts, credential: server.credential })
+      const attempt = await beginBrowserSignIn(server.oauth, account && { account, plan: input => rpc(target, "reconnectPlan", input), credential: server.credential })
       if (login !== state || !current(target)) return attempt.cancel()
       state.attempt = attempt
       if (!/^https:\/\//i.test(attempt.url)) throw Error()

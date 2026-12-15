@@ -22,6 +22,9 @@ export type QuotaAccount = {
   observed?: number
 }
 
+export type ReconnectRequest = { id: string; identity: string; attemptLabel: string }
+export type ReconnectPlan = { newID: string; label: string; replace: boolean; activate: boolean }
+
 export type QuotaStatus = { codexAvailable: boolean; accounts: QuotaAccount[]; refreshAfterMs?: number }
 
 const bundle = { type: "string", maxLength: transferLimit } as const
@@ -73,6 +76,12 @@ export const quotaRpc = Rpc.define({
         type: "object", required: ["codexAvailable", "accounts"], additionalProperties: false,
         properties: { codexAvailable: { type: "boolean" }, accounts: quotaAccounts, refreshAfterMs: { type: "integer", minimum: 0 } },
       },
+    },
+    reconnectPlan: {
+      input: { type: "object", required: ["id", "identity", "attemptLabel"], additionalProperties: false,
+        properties: { id: { type: "string" }, identity: { type: "string" }, attemptLabel: { type: "string", minLength: 1 } } },
+      output: { type: "object", required: ["newID", "label", "replace", "activate"], additionalProperties: false,
+        properties: { newID: { type: "string" }, label: { type: "string" }, replace: { type: "boolean" }, activate: { type: "boolean" } } },
     },
     switchAccount: {
       input: { type: "object", required: ["id"], additionalProperties: false, properties: { id: { type: "string" } } },
