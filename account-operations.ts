@@ -3,6 +3,12 @@ import { quotaRpc, type QuotaAccount } from "./quota-rpc"
 import { replaceAccount } from "./account-workflows"
 import { resetCreditAttempts } from "./reset-credit"
 
+export function reconnectTarget(client: OpenCodeClient, account?: QuotaAccount, signal?: AbortSignal) {
+  if (!account) return
+  return { account, credential: client.credential,
+    accounts: () => client.rpc(quotaRpc).accounts({}, { signal }) as Promise<QuotaAccount[]> }
+}
+
 export async function replaceSignIn(client: OpenCodeClient, oldID: string,
   confirmed: Pick<QuotaAccount, "id" | "identity">, signal?: AbortSignal) {
   return replaceAccount(client.credential, () => client.rpc(quotaRpc).accounts({}, { signal }) as Promise<QuotaAccount[]>, oldID, confirmed, signal)

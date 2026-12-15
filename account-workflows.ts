@@ -88,14 +88,18 @@ export async function importAccounts(client: CredentialClient, accounts: () => P
 
 export async function replaceAccount(credentialClient: OpenCodeClient["credential"], accounts: () => Promise<QuotaAccount[]>, oldID: string,
   confirmed: Pick<QuotaAccount, "id" | "identity">, signal?: AbortSignal) {
-  const options = { signal }
   const latest = await accounts()
   const old = latest.find(row => row.id === oldID)
   if (!old || old.id === confirmed.id || old.identity !== confirmed.identity || old.replacementID !== confirmed.id ||
     !latest.some(row => row.id === confirmed.id && row.identity === confirmed.identity)) {
     throw new Error("Replacement changed.")
   }
-  await credentialClient.update({ credentialID: confirmed.id, label: old.label }, options)
-  if (old.active) await credentialClient.activate({ credentialID: confirmed.id }, options)
+  await handoff(credentialClient, old, confirmed.id, signal)
+}
+
+export async function handoff(credentialClient: CredentialClient, old: QuotaAccount, newID: string, signal?: AbortSignal) {
+  const options = { signal }
+  await credentialClient.update({ credentialID: newID, label: old.label }, options)
+  if (old.active) await credentialClient.activate({ credentialID: newID }, options)
   await credentialClient.remove({ credentialID: old.id }, options)
 }

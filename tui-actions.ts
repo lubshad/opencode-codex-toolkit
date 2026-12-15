@@ -1,6 +1,6 @@
 import type { Plugin } from "@opencode/plugin/tui"
 import { spawn } from "node:child_process"
-import { redeemResetCredit, replaceSignIn } from "./account-operations"
+import { reconnectTarget, redeemResetCredit, replaceSignIn } from "./account-operations"
 import { basename, join } from "node:path"
 import { browseBackup } from "./tui-file-picker"
 import { beginBrowserSignIn } from "./browser-sign-in"
@@ -18,7 +18,8 @@ function openBrowser(url: string) {
 }
 
 async function signIn(ctx: Plugin.Context, signal: AbortSignal, account?: QuotaAccount) {
-  const attempt = await beginBrowserSignIn(ctx.client.integration.oauth, account?.label, signal)
+  const attempt = await beginBrowserSignIn(ctx.client.integration.oauth, reconnectTarget(ctx.client, account, signal), signal)
+  const success = () => account ? attempt.message() : "Account connected."
   let complete = false
   try {
     signal.throwIfAborted()
@@ -39,13 +40,13 @@ async function signIn(ctx: Plugin.Context, signal: AbortSignal, account?: QuotaA
           placeholder: attempt.paste ? "Redirect URL (optional)" : "Enter to check sign-in",
         })
       } finally { stop() }
-      if (complete) return "Account connected."
+      if (complete) return success()
       if (expired) throw new Error("Sign-in did not complete.")
       if (code === undefined || signal.aborted) return
       const { status, redirectRejected } = attempt.paste && code.trim() ? await attempt.submit(code)
         : { status: await attempt.status(), redirectRejected: false }
       if (signal.aborted) return
-      if (status === "complete") { complete = true; return "Account connected." }
+      if (status === "complete") { complete = true; return success() }
       if (status !== "pending") throw new Error("Sign-in did not complete.")
       ctx.ui.toast.show(redirectRejected ? { message: "Check the full redirect URL and try again.", variant: "error" }
         : { message: "Still waiting for browser authorization." })

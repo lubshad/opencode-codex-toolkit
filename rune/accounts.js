@@ -59,7 +59,7 @@ module.exports = function accountActions(ctx, { current, rpc, refresh, changed }
     if (login !== state || status === "pending") return
     close()
     if (status === "complete") {
-      Toast.Success(state.account ? "Account reconnected" : "Account added")
+      Toast.Success(state.attempt.message())
       return refresh(state.target, { full: true, force: true })
     }
     Toast.Error("Sign-in did not complete. Try again.")
@@ -84,7 +84,8 @@ module.exports = function accountActions(ctx, { current, rpc, refresh, changed }
     login = state
     Dialog.Open("connect")
     try {
-      const attempt = await beginBrowserSignIn(client(target).oauth, account?.label)
+      const server = client(target)
+      const attempt = await beginBrowserSignIn(server.oauth, account && { account, accounts: server.accounts, credential: server.credential })
       if (login !== state || !current(target)) return attempt.cancel()
       state.attempt = attempt
       if (!/^https:\/\//i.test(attempt.url)) throw Error()

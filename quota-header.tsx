@@ -1,5 +1,5 @@
 import { Plugin, Slot, Style } from "@opencode/plugin/gui"
-import { redeemResetCredit, replaceSignIn } from "./account-operations"
+import { reconnectTarget, redeemResetCredit, replaceSignIn } from "./account-operations"
 import { createEffect, createSignal, For, getOwner, onCleanup, onMount, runWithOwner, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { accountTransferIpc, setupAccountTransferDesktop } from "./account-transfer-desktop"
@@ -218,7 +218,7 @@ export default Plugin.define({
           const action = beginAction()
           if (!action) return
           const { scope } = action
-          const oauth = input.session.server.client.integration.oauth
+          const { client } = input.session.server
           popover.hidePopover()
           runWithOwner(scope.owner, () => ctx.dialogs.open(dialog => {
             const [attempt, setAttempt] = createSignal<Awaited<ReturnType<typeof beginBrowserSignIn>>>()
@@ -244,7 +244,7 @@ export default Plugin.define({
               setBusy(true)
               setError("")
               try {
-                const login = await beginBrowserSignIn(oauth, account?.label)
+                const login = await beginBrowserSignIn(client.integration.oauth, reconnectTarget(client, account))
                 if (!active()) return login.cancel()
                 setAttempt(login)
                 ctx.system.openExternal(login.url)
@@ -263,7 +263,7 @@ export default Plugin.define({
                 return
               }
               dialog.close()
-              ctx.toast.show({ variant: "success", title: account ? "Account reconnected" : "Account added" })
+              ctx.toast.show({ variant: "success", title: login.message() })
               void scope.refresh(true)
             }
             createEffect(() => {
