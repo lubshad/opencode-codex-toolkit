@@ -97,7 +97,7 @@ export async function replaceAccount(credentialClient: OpenCodeClient["credentia
   await handoff(credentialClient, old, confirmed.id, signal)
 }
 
-export async function handoff(credentialClient: CredentialClient, old: QuotaAccount, newID: string, signal?: AbortSignal) {
+export async function handoff(credentialClient: CredentialClient, old: Pick<QuotaAccount, "id" | "label" | "active">, newID: string, signal?: AbortSignal) {
   const options = { signal }
   await credentialClient.update({ credentialID: newID, label: old.label }, options)
   if (old.active) await credentialClient.activate({ credentialID: newID }, options)

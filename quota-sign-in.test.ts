@@ -3,7 +3,7 @@ import { test } from "node:test"
 import type { Plugin } from "@opencode/plugin"
 import { generateImage } from "./legacy-codex"
 import { setupQuotaStatus } from "./quota-status"
-import type { QuotaStatus } from "./quota-rpc"
+import type { QuotaStatus, ReconnectPlan } from "./quota-rpc"
 
 test("Team sign-ins show the name of their verified workspace and fall back without losing quota", async () => {
   const workspaceIDs = ["studio", "agency", "missing", "unavailable"]
@@ -71,6 +71,7 @@ test("one browser credential serves quota, transfers, credit resets and images w
   let oldRefresh = value.refresh
   let handlers!: {
     status(input: object): Promise<QuotaStatus>
+    reconnectPlan(input: object): Promise<ReconnectPlan>
     redeem(input: object): Promise<{ outcome: string }>
     exportAccount(input: object, ctx: object): Promise<{ bundle: string }>
     exportAccounts(input: object, ctx: object): Promise<{ bundle: string }>
@@ -155,7 +156,12 @@ test("one browser credential serves quota, transfers, credit resets and images w
     assert.equal((await handlers.status({})).accounts[1].replacementID, undefined)
     store.set("profile/old", JSON.stringify([oldEmail, "personal-workspace"]))
     assert.equal((await handlers.status({})).accounts[1].replacementID, undefined)
+    const request = { id: old.id, identity: ready.identity, attemptLabel: ready.label }
+    assert.equal((await handlers.reconnectPlan(request)).replace, false)
     store.set("profile/old", JSON.stringify([oldEmail, login.accountID]))
+    assert.deepEqual(await handlers.reconnectPlan(request), { newID: ready.id, label: old.label, replace: true, activate: false })
+    assert.equal((await handlers.reconnectPlan({ ...request, identity: "" })).replace, false)
+    await assert.rejects(handlers.reconnectPlan({ ...request, attemptLabel: "missing" }), /Cannot identify/)
     assert.equal((await handlers.status({})).accounts[1].replacementID, "browser")
     const { bundle } = await handlers.exportAccount({ id: "old" }, {})
     assert.deepEqual(JSON.parse(bundle), [{ id: "old", label: "Old", integrationID: "openai", active: false,

@@ -1,31 +1,25 @@
 import type { OpenCodeClient } from "@opencode/client"
 import { handoff } from "./account-workflows"
-import type { QuotaAccount } from "./quota-rpc"
+import type { QuotaAccount, ReconnectPlan, ReconnectRequest } from "./quota-rpc"
 
 type OAuth = OpenCodeClient["integration"]["oauth"]
 type Status = Awaited<ReturnType<OAuth["status"]>>["data"]["status"]
 
 type Reconnect = {
   account: QuotaAccount
-  accounts: () => Promise<QuotaAccount[]>
+  plan: (request: ReconnectRequest) => Promise<ReconnectPlan>
   credential: OpenCodeClient["credential"]
 }
 
-async function finishReconnect({ account, accounts, credential }: Reconnect, label: string,
+async function finishReconnect({ account, plan, credential }: Reconnect, label: string,
   cancelled: () => boolean, signal?: AbortSignal) {
-  const rows = await accounts()
-  if (cancelled()) throw new Error("Reconnect cancelled.")
-  const old = rows.find(row => row.id === account.id)
-  const candidates = rows.filter(row => row.label === label && row.id !== account.id)
-  if (candidates.length !== 1) throw new Error("Cannot identify new credential.")
-  const next = candidates[0]
-  const options = { signal }
-  if (!old || !account.identity || old.identity !== account.identity ||
-      next.state !== "ready" || next.identity !== account.identity) {
-    await credential.update({ credentialID: next.id, label: next.email || "Codex (browser)" }, options)
+  const result = await plan({ id: account.id, identity: account.identity, attemptLabel: label })
+  if (cancelled() || signal?.aborted || !result.newID || result.newID === account.id) throw new Error("Invalid reconnect attempt.")
+  if (!result.replace) {
+    await credential.update({ credentialID: result.newID, label: result.label }, { signal })
     return "Account added separately"
   }
-  await handoff(credential, old, next.id, signal)
+  await handoff(credential, { id: account.id, label: result.label, active: result.activate }, result.newID, signal)
   return "Account reconnected"
 }
 
