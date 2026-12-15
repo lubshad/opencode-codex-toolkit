@@ -3,6 +3,7 @@ import { accountBackupEntry, transferLimit } from "./account-transfer"
 import { legacyLogin, redeemCredit, savedLogin } from "./legacy-codex"
 import { accountReadings } from "./account-readings"
 import { quotaRpc, type MatchPlan, type MatchRequest, type QuotaAccount, type ReconnectPlan, type ReconnectRequest } from "./quota-rpc"
+import { tokenHistory } from "./token-history"
 import { exportErrors } from "./export-errors"
 
 function verifiedMatch(old: QuotaAccount, next: QuotaAccount) {
@@ -120,6 +121,7 @@ export async function setupQuotaStatus(ctx: Plugin.Context, readings = accountRe
   }
 
   await ctx.rpc.register(quotaRpc, {
+    history: () => tokenHistory(ctx, readings.history),
     accounts: () => accounts(),
     status: async input => {
       const { activeOnly, includeCreditExpiry } = input as { activeOnly?: boolean; includeCreditExpiry?: boolean }

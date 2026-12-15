@@ -15,7 +15,7 @@ type Call = [string, string, Record<string, unknown>, { server: string; director
 const ok = (output: unknown) => ({ ok: true, json: { output } })
 type Node = {
   key?: string; text?: string; label?: string; pin?: object; checked?: boolean; disabled?: boolean
-  onPress?: () => Promise<void>; onChange?: (event: { checked: boolean }) => void; children?: Node[]
+  onPress?: () => Promise<void>; onChange?: (event: { checked?: boolean; value?: string }) => void; children?: Node[]
 }
 
 function mount(reply: (...call: Call) => unknown, request = async (...args: any[]): Promise<any> => ({ ok: false }),
@@ -32,6 +32,8 @@ function mount(reply: (...call: Call) => unknown, request = async (...args: any[
   let prompt = async (_options: { initial: string }): Promise<string | null> => null
   let slot: { at: string; order: number; render(view: unknown, props: unknown): Node }
   let command: { slash: { name: string }; run(): Promise<void> }
+  let analytics: { render(view: unknown, props: unknown): Node }
+  let opened: string | undefined
   let panel: { render(view: unknown): Node }
   const view = { Memo: (_key: string, _version: string, build: () => Node) => build() }
   const container = (props: Node, children: Node[]) => ({ ...props, children })
@@ -43,16 +45,16 @@ function mount(reply: (...call: Call) => unknown, request = async (...args: any[
     cancel(fn: () => Promise<void>) { timers.delete(fn) },
   }
   const ui = {
-    icon: () => ({}), iconButton: (props: Node) => props, button: (props: Node) => props, field: (props: Node) => props,
+    select: (props: Node) => props, image: (props: Node) => props, icon: () => ({}), iconButton: (props: Node) => props, button: (props: Node) => props, field: (props: Node) => props,
     checkbox: (props: Node) => props,
     text: (text: string) => ({ text }), col: container, row: container, box: container, divider: () => ({}),
   }
   function load(name: string): unknown {
     if (name === "@opencode/plugin") return { defineWindow: (setup: unknown) => setup }
     if (name === "@opencode/ui") return ui
-    if (name !== "./accounts") return requireRune(name)
+    if (name !== "./accounts" && name !== "./analytics") return requireRune(name)
     const module = { exports: {} }
-    runInNewContext(readFileSync(new URL("./rune/accounts.js", import.meta.url), "utf8"), { module, require: load, task })
+    runInNewContext(readFileSync(new URL(`./rune/${name.slice(2)}.js`, import.meta.url), "utf8"), { module, require: load, task })
     return module.exports
   }
   // Match Rune's non-callable Symbol object.
@@ -68,6 +70,8 @@ function mount(reply: (...call: Call) => unknown, request = async (...args: any[
   let text = ""
   module.exports({
     services: {
+      Store: { Value: (_name: string, value: string) => ({ Get: () => value, Set: (v: string) => { value = v }, Version: () => 0 }) },
+      Images: { FromSvg: () => "chart", Release() {} },
       App: { Platform: "macos" },
       Process: {
         RunAsync: ({ args }: { args: string[] }) => runFile!({ action: args.at(-2)!, stdin: "" }),
@@ -111,7 +115,7 @@ function mount(reply: (...call: Call) => unknown, request = async (...args: any[
         Open: (spec: typeof popover) => { popover = spec },
         Close: () => { popover = undefined },
       },
-      Layout: { Narrow: () => narrow },
+      Layout: { Narrow: () => narrow, OpenPanel(id: string) { opened = id } },
       Dialog: {
         AnyOpen: () => !!dialogID, IsOpen: (id: string) => dialogID === id,
         Open: (id: string) => { dialogID = id }, Close: () => { dialogID = undefined },
@@ -126,6 +130,7 @@ function mount(reply: (...call: Call) => unknown, request = async (...args: any[
     CreateEditor: () => ({ Focus() {}, Text: () => text, SetText: (value: string) => { text = value }, Version: () => 1 }),
     AddDialog(spec: DialogSpec) { dialogs.set(spec.id, spec) },
     AddSlot: (spec: typeof slot) => { slot = spec },
+    AddPanel(spec: typeof analytics) { analytics = spec },
     AddPopover: (spec: typeof panel) => { panel = spec },
     AddCommand: (spec: typeof command) => { command = spec },
     Disposing: signal("dispose"),
@@ -149,8 +154,33 @@ function mount(reply: (...call: Call) => unknown, request = async (...args: any[
     setNarrow() { narrow = true },
     trigger: () => { expect(command.slash.name).toBe("codex"); return command.run() },
     nodes: () => flatten(panel.render(view)),
+    analytics() {
+      expect(opened).toBe("analytics")
+      return flatten(analytics.render(view, { sessionId: session.id, width: 600 }))
+    },
   }
 }
+
+test("expanding the popover opens analytics and month changes use the loaded snapshot", async () => {
+  const app = mount((_, method) => method === "history" ? ok({
+    today: "2026-12-15", refreshAfterMs: 50000, accounts: [
+      { id: "a", label: "Studio", days: [{ date: "2026-11-30", tokens: 1234 }, { date: "2026-12-12", tokens: 9876 }] },
+    ],
+  }) : ok({ accounts: [account("Studio", true)] }))
+  await Promise.all(app.jobs)
+  await app.trigger()
+  expect(app.calls.some(call => call[1] === "history")).toBe(false)
+  await app.nodes().find(node => node.key === "codex-expand")!.onPress!()
+  expect(app.popover()).toBeUndefined()
+  expect(app.analytics().some(node => node.text === "December 2026")).toBe(true)
+  expect(app.analytics().some(node => node.text === "$0.03")).toBe(true)
+  const picker = app.analytics().find(node => node.label === "Pricing model")!
+  picker.onChange!({ value: "GPT-6.2 Sol" })
+  expect(app.analytics().some(node => node.text === "$0.01")).toBe(true)
+  await app.analytics().find(node => node.label === "Previous month")!.onPress!()
+  expect(app.analytics().some(node => node.text === "0.001M")).toBe(true)
+  expect(app.calls.filter(call => call[1] === "history")).toHaveLength(1)
+})
 
 test("Codex Usage header exports only checked accounts in one backup", async () => {
   const rows = [

@@ -1,4 +1,5 @@
 import type { Plugin } from "@opencode/plugin"
+import { tokenHistoryCache } from "./token-history"
 import { quotaReadings } from "./quota-readings"
 import { creditExpiryCache } from "./credit-expiry-cache"
 import { readWorkspaceName, type LegacyLogin, type redeemCredit } from "./legacy-codex"
@@ -7,6 +8,7 @@ type Cooldown = { until: number; known: boolean }
 
 export function accountReadings(storage: Plugin.Context["storage"]) {
   const usage = quotaReadings()
+  const history = tokenHistoryCache(storage)
   const expiry = creditExpiryCache(storage)
   const workspaceNames = new Map<string, {
     accountID: string; expires: number; result: ReturnType<typeof readWorkspaceName>
@@ -24,6 +26,7 @@ export function accountReadings(storage: Plugin.Context["storage"]) {
   }
 
   return {
+    history,
     read: (id: string, login: LegacyLogin, includeCreditExpiry: boolean) => run(id, async () => {
       const reading = await usage.read(id, login)
       const creditExpiry = await expiry.read(id, reading.identity, reading.resetCredits, includeCreditExpiry, login).catch(() => null)
@@ -72,6 +75,7 @@ export function accountReadings(storage: Plugin.Context["storage"]) {
     remove: (id: string) => run(id, async () => {
       usage.invalidate(id)
       workspaceNames.delete(id)
+      await history.remove(id)
       try { await expiry.clear(id) }
       finally { await storage.remove(`quota/${id}`) }
     }),

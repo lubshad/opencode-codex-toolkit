@@ -9,6 +9,7 @@
 ## What you can do
 
 - **[See quota at a glance](#read-quota-and-switch-accounts).** Check the active account, remaining quota, reset times, and available reset credits.
+- **[Compare monthly token usage](#token-usage-sidebar).** Open the desktop sidebar to see daily charts, account totals and estimated API costs for a selected model.
 - **[Manage and back up accounts](#manage-saved-accounts).** Add, reconnect, switch, rename, or remove sign-ins. Export selected accounts to one JSON file and import one or more backups at once.
 - **[Continue after a Codex cap](#when-an-account-hits-a-cap).** Switch to another eligible sign-in and retry supported requests when a recognized cap arrives before output starts.
 - **[Synchronize 5-hour cycles](#synchronized-5-hour-warming).** Warm all eligible Codex browser sign-ins together on the first primary OpenAI message of each 5-hour cycle so their windows reset at the same time.
@@ -104,6 +105,20 @@ In the picker, click **⋯ Actions** or press **Ctrl+G** for **Add account**, **
 Chat, quota, reset credits, and images use the same OpenCode credential. An existing Codex browser sign-in needs no second login or linked profile. Older token-sharing and device-code credentials show **Reconnect** and are excluded from automatic rotation.
 
 Keep the server plugin and Rune companion on matching versions. Choose **Reconnect** and sign in to the intended workspace. If the verified email and workspace ID match the selected sign-in, the new credential replaces it and keeps its name. The toolkit remembers the last verified email and workspace ID so it can match expired sign-ins. If either differs or the match cannot be verified, the new account is saved separately. **Add account** updates a single verified match and preserves its saved name. Different workspaces stay separate. Existing duplicates are not merged automatically.
+
+## Token usage sidebar
+
+In Rune or Electron, open **Codex Usage → ↗**. The donut shows each account's share of the selected month's reported tokens. Stacked bars show daily totals; the account rows use a common scale. Hover a bar to compare the same day across accounts. Use the month arrows to browse available history.
+
+![Codex Usage sidebar in Rune with a monthly token breakdown, daily charts and estimated costs for six sample accounts.](https://raw.githubusercontent.com/lubshad/opencode-codex-toolkit/main/docs/images/codex-usage-sidebar.png)
+
+*Rune with sample accounts. The right column shows estimated API costs for the selected model.*
+
+The model dropdown under **Est. monthly cost** applies one pricing scenario to the whole month, every account and the peak day. Each desktop app remembers its selection. Changing it recalculates locally and does not switch the chat model. Hover over a daily bar for that day's estimate.
+
+These are USD estimates, not subscription charges. Codex reports total tokens, so the calculation assumes **80% cached input, 15% uncached input and 5% output** for every account. It uses [OpenAI short-context API prices](https://developers.openai.com/api/docs/pricing/) checked December 15, 2026, without extras such as tools or cache writes. For example, GPT-6.3 Astra uses $3.52 per million tokens under that assumption. A missing report shows a dash instead of a zero cost.
+
+The sidebar reads Codex profile history at most once per saved browser sign-in per server calendar day, on demand. The server stores daily counts across restarts, merges corrections, and retains previous data if a refresh fails. OpenAI can report usage several days late. Gray marks indicate missing reports, not zero usage. Totals include only reported values and the daily average divides by the number of dates with at least one report. Removing an account clears its cached history.
 
 ## Read quota and switch accounts
 

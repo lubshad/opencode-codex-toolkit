@@ -69,6 +69,8 @@ module.exports = plugin.defineWindow(ctx => {
 
   const { connect, replace, rename, remove, transfer, selectExport, close } = require("./accounts")(ctx, { current, rpc, refresh, changed })
 
+  const expand = require("./analytics")(ctx, { scope: () => scope, current, rpc })
+
   function route() {
     const session = Sessions.Routed()
     if (session && scope?.id === session.id && scope.serverId === session.serverId &&
@@ -240,6 +242,12 @@ module.exports = plugin.defineWindow(ctx => {
           ui.row({ w: "full", justify: "between", align: "center", gap: 6, raise: usageMenuOpen }, [
             ui.text(usageTitle(target.accounts, now), { size: 14, weight: "semibold", wrap: true, shrink: true }),
             ...(!empty ? [ui.row({ align: "center", raise: usageMenuOpen }, [
+              ui.button({ key: "codex-expand", text: "↗", label: "Open token usage sidebar", size: "small",
+                variant: "ghost", onPress: () => {
+                  if (!current(target)) return
+                  Popover.Close()
+                  return expand(target)
+                } }),
               ui.button({ key: "codex-usage-menu", text: "⋯", label: "Codex Usage actions", size: "small",
                 variant: "ghost", pressed: usageMenuOpen,
                 onPress: () => setMenu(target, usageMenuOpen ? undefined : usageMenu) }),
