@@ -100,7 +100,7 @@ for (const endpoint of ["http://127.0.0.1:4000", "https://server.example.test"])
           expect(options.directory).toBe(target.directory)
           requests.push(method + " " + path)
           if (path === "/api/credential") {
-            expect(body).toEqual({ id: entry.id, integrationID: entry.integrationID, label: entry.label, value: entry.value, activate: false })
+            expect(body).toEqual({ ...(created ? {} : { id: entry.id }), integrationID: entry.integrationID, label: entry.label, value: entry.value, activate: false })
             created = true
           }
           return { ok: true, json: { data: { id: entry.id } } }
@@ -121,7 +121,7 @@ for (const endpoint of ["http://127.0.0.1:4000", "https://server.example.test"])
       await actions.transfer(target)
       expect(requests).toEqual(["POST /api/credential", "PATCH /api/credential/fixture", "POST /api/credential/fixture/activate"])
       await actions.transfer(target)
-      expect(messages.at(-1)).toContain("already on this server")
+      expect(messages.at(-1)).toContain("skipped")
       await writeFile(path, "malformed")
       await actions.transfer(target)
       expect(messages.at(-1)).toContain("containing one or more ChatGPT accounts")
@@ -195,6 +195,8 @@ test("Rune imports a multi-account backup alongside a single-account file withou
     } },
     Server: { CanWrite: () => true, EncodeUri: encodeURIComponent,
       async RequestAsync(method: string, path: string, body: { id?: string; activate?: boolean } | null) {
+        if (method === "POST" && !body?.id) return { ok: true, json: { data: { id: "staged" } } }
+        if (method === "DELETE" && path.endsWith("/staged")) return { ok: true }
         requests.push(method === "POST" && body?.id ? `create ${body.id}` : `${method} ${path}`)
         if (method === "POST") {
           expect(body?.activate).toBe(false)
@@ -207,7 +209,9 @@ test("Rune imports a multi-account backup alongside a single-account file withou
   }
   const actions = module.exports({ services, AddDialog() {} }, {
     current: () => true, refresh() {}, changed: { Fire() {} },
-    rpc: async () => [...saved].map(id => ({ id, active: id === "destination" })),
+    rpc: async (_target: unknown, method: string, input: { newID: string }) => method === "matchSignIn"
+      ? { newID: input.newID, skip: input.newID === "staged" }
+      : [...saved].map(id => ({ id, active: id === "destination" })),
   })
   try {
     await writeFile(batch, JSON.stringify([entry, older]))
@@ -228,7 +232,7 @@ test("Rune imports a multi-account backup alongside a single-account file withou
     requests.length = 0
     await actions.transfer(target)
     expect(requests).toEqual([])
-    expect(messages.at(-1)).toContain("already on this server")
+    expect(messages.at(-1)).toContain("skipped")
 
     saved.clear()
     saved.add("destination")

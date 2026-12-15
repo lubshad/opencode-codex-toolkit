@@ -1,18 +1,29 @@
 import type { OpenCodeClient } from "@opencode/client"
 import { handoff } from "./account-workflows"
-import type { QuotaAccount, ReconnectPlan, ReconnectRequest } from "./quota-rpc"
+import type { MatchPlan, MatchRequest, QuotaAccount, ReconnectPlan, ReconnectRequest } from "./quota-rpc"
 
 type OAuth = OpenCodeClient["integration"]["oauth"]
 type Status = Awaited<ReturnType<OAuth["status"]>>["data"]["status"]
 
-type Reconnect = {
-  account: QuotaAccount
+type SignInTarget = {
+  account?: QuotaAccount
+  match: (request: MatchRequest) => Promise<MatchPlan>
   plan: (request: ReconnectRequest) => Promise<ReconnectPlan>
   credential: OpenCodeClient["credential"]
 }
 
-async function finishReconnect({ account, plan, credential }: Reconnect, label: string,
+async function finishSignIn({ account, plan, match, credential }: SignInTarget, label: string,
   cancelled: () => boolean, signal?: AbortSignal) {
+  if (!account) {
+    const result = await match({ attemptLabel: label })
+    if (cancelled() || signal?.aborted || !result.newID || result.oldID === result.newID) throw new Error("Invalid sign-in attempt.")
+    if (result.oldID) {
+      await handoff(credential, { id: result.oldID, label: result.label, active: !!result.activate }, result.newID, signal)
+      return "Account updated"
+    }
+    await credential.update({ credentialID: result.newID, label: result.label }, { signal })
+    return "Account added"
+  }
   const result = await plan({ id: account.id, identity: account.identity, attemptLabel: label })
   if (cancelled() || signal?.aborted || !result.newID || result.newID === account.id) throw new Error("Invalid reconnect attempt.")
   if (!result.replace) {
@@ -23,9 +34,9 @@ async function finishReconnect({ account, plan, credential }: Reconnect, label: 
   return "Account reconnected"
 }
 
-export async function beginBrowserSignIn(oauth: OAuth, reconnect?: Reconnect, signal?: AbortSignal) {
+export async function beginBrowserSignIn(oauth: OAuth, target?: SignInTarget, signal?: AbortSignal) {
   // OAuth status has no credential ID. Correlate only this attempt, never the active or first matching account.
-  const label = reconnect ? "Codex " + Date.now() + "-" + Math.floor(Math.random() * 1e9) : undefined
+  const label = target ? "Codex " + Date.now() + "-" + Math.floor(Math.random() * 1e9) : undefined
   let message = "Account added"
   const { data } = await oauth.connect({ integrationID: "openai", methodID: "chatgpt-browser",
     ...(label ? { label } : {}) }, { signal })
@@ -38,8 +49,8 @@ export async function beginBrowserSignIn(oauth: OAuth, reconnect?: Reconnect, si
   function check() {
     if (cancelled || status !== "pending") return Promise.resolve(status)
     checking ??= oauth.status(attempt, { signal }).then(async ({ data }) => {
-      if (data.status === "complete" && reconnect && label && !cancelled && !signal?.aborted) {
-        message = await finishReconnect(reconnect, label, () => cancelled, signal).catch(() => "Signed in. Check accounts to finish reconnecting.")
+      if (data.status === "complete" && target && label && !cancelled && !signal?.aborted) {
+        message = await finishSignIn(target, label, () => cancelled, signal).catch(() => "Signed in. Check saved accounts to finish setup.")
       }
       status = data.status
       return status

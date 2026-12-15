@@ -20,6 +20,7 @@ export const accountTransferIpc = Ipc.define({
       input: Schema.Struct(base),
       output: Schema.Union([Schema.Literal("cancelled"), Schema.Struct({
         saved: Schema.Number, reconnect: Schema.Number, reconnectActive: Schema.Boolean,
+        updated: Schema.optionalKey(Schema.Number), skipped: Schema.optionalKey(Schema.Number),
       }), Schema.Struct({
         reason: Schema.Literals(Object.keys(importErrors) as ImportFailureReason[]), saved: Schema.Number, total: Schema.Number,
       })]),

@@ -67,13 +67,14 @@ test("rejects wrong integration and old encrypted backups", () => {
   }
 })
 
-test("repeat import applies the new name and selects the imported credential for chat", async () => {
+test("import selects a new credential and preserves a credential reused by the host", async () => {
   for (const reuse of [false, true]) {
     const rows = [{ id: "previous", label: "Old name" }]
     let active = "previous"
     const calls: string[] = []
     client = {
       rpc: () => ({
+        matchSignIn: async ({ newID }: { newID: string }) => ({ newID, label: "Imported" }),
         accounts: async () => rows,
         restoreProfile: async () => { calls.push("restore"); return { restored: true } },
       }),
@@ -93,8 +94,14 @@ test("repeat import applies the new name and selects the imported credential for
         activate: async ({ credentialID }: any) => { calls.push("activate"); active = credentialID },
       },
     }
+    if (reuse) {
+      assert.deepEqual(await importEntry(backup), { saved: 0, skipped: 1, reconnect: 0, reconnectActive: false })
+      assert.deepEqual(calls, ["create"])
+      assert.equal(rows[0].label, "Old name")
+      continue
+    }
     assert.deepEqual(await importEntry(backup), { saved: 1, reconnect: 0, reconnectActive: false })
-    assert.equal(active, reuse ? "previous" : "new")
+    assert.equal(active, "new")
     assert.equal(rows.find(row => row.id === active)?.label, backup.label)
     assert.deepEqual(calls, ["create", "rename", "activate"])
   }
@@ -129,6 +136,7 @@ test("older imports require an active destination and report the selection retur
   let changedDuringCreate = false
   client = {
     rpc: () => ({
+      matchSignIn: async ({ newID }: { newID: string }) => ({ newID, label: "Imported" }),
       accounts: async () => current ? [{ id: current, active: true }] : [],
       restoreProfile: async () => { throw new Error("Profile unavailable") },
     }),
@@ -152,6 +160,7 @@ test("older imports require an active destination and report the selection retur
   changedDuringCreate = true
   assert.deepEqual(await importEntry(older), { saved: 1, reconnect: 1, reconnectActive: true })
   assert.equal(selected, false)
+  current = "original"
   client.credential.activate = async () => { throw new Error("Activation failed") }
   assert.deepEqual(await importEntry(backup), { reason: "select", saved: 1, total: 1 })
 })
@@ -169,6 +178,7 @@ test("Electron exports the selected accounts and imports multiple files without 
           assert.deepEqual(ids, [backup.id, other.id])
           return { bundle: JSON.stringify([backup, other]) }
         },
+        matchSignIn: async ({ newID }: { newID: string }) => ({ newID, label: "Imported" }),
         accounts: async () => [{ id: "destination", active: true }],
       }),
       credential: {

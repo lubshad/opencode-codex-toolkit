@@ -25,6 +25,9 @@ export type QuotaAccount = {
 export type ReconnectRequest = { id: string; identity: string; attemptLabel: string }
 export type ReconnectPlan = { newID: string; label: string; replace: boolean; activate: boolean }
 
+export type MatchRequest = { attemptLabel: string } | { newID: string; sourceID: string }
+export type MatchPlan = { newID: string; label: string; oldID?: string; activate?: boolean; skip?: boolean }
+
 export type QuotaStatus = { codexAvailable: boolean; accounts: QuotaAccount[]; refreshAfterMs?: number }
 
 const bundle = { type: "string", maxLength: transferLimit } as const
@@ -76,6 +79,17 @@ export const quotaRpc = Rpc.define({
         type: "object", required: ["codexAvailable", "accounts"], additionalProperties: false,
         properties: { codexAvailable: { type: "boolean" }, accounts: quotaAccounts, refreshAfterMs: { type: "integer", minimum: 0 } },
       },
+    },
+    matchSignIn: {
+      input: { anyOf: [
+        { type: "object", required: ["attemptLabel"], additionalProperties: false,
+          properties: { attemptLabel: { type: "string", minLength: 1 } } },
+        { type: "object", required: ["newID", "sourceID"], additionalProperties: false,
+          properties: { newID: { type: "string", minLength: 1 }, sourceID: { type: "string", minLength: 1 } } },
+      ] },
+      output: { type: "object", required: ["newID", "label"], additionalProperties: false,
+        properties: { newID: { type: "string" }, label: { type: "string" }, oldID: { type: "string" },
+          activate: { type: "boolean" }, skip: { type: "boolean" } } },
     },
     reconnectPlan: {
       input: { type: "object", required: ["id", "identity", "attemptLabel"], additionalProperties: false,

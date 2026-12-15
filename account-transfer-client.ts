@@ -1,7 +1,7 @@
 import { importAccounts } from "./account-workflows"
 import type { OpenCodeClient } from "@opencode/client"
 import { readBackup, saveBackup } from "./private-backup"
-import { quotaRpc, type QuotaAccount } from "./quota-rpc"
+import { quotaRpc, type QuotaAccount, type MatchPlan } from "./quota-rpc"
 import { AccountExportError, accountExportError } from "./export-errors"
 
 export { readBackup } from "./private-backup"
@@ -34,5 +34,6 @@ export async function importBackups(server: OpenCodeClient, paths: string[], sig
     bundles.push(await readBackup(path))
   }
   signal.throwIfAborted()
-  return importAccounts(server.credential, () => server.rpc(quotaRpc).accounts({}, { signal }) as Promise<QuotaAccount[]>, bundles, signal)
+  return importAccounts(server.credential, () => server.rpc(quotaRpc).accounts({}, { signal }) as Promise<QuotaAccount[]>,
+    request => server.rpc(quotaRpc).matchSignIn(request, { signal }) as Promise<MatchPlan>, bundles, signal)
 }

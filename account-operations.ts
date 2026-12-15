@@ -1,11 +1,11 @@
 import type { OpenCodeClient } from "@opencode/client"
-import { quotaRpc, type QuotaAccount, type ReconnectPlan, type ReconnectRequest } from "./quota-rpc"
+import { quotaRpc, type MatchPlan, type MatchRequest, type QuotaAccount, type ReconnectPlan, type ReconnectRequest } from "./quota-rpc"
 import { replaceAccount } from "./account-workflows"
 import { resetCreditAttempts } from "./reset-credit"
 
-export function reconnectTarget(client: OpenCodeClient, account?: QuotaAccount, signal?: AbortSignal) {
-  if (!account) return
+export function signInTarget(client: OpenCodeClient, account?: QuotaAccount, signal?: AbortSignal) {
   return { account, credential: client.credential,
+    match: (request: MatchRequest) => client.rpc(quotaRpc).matchSignIn(request, { signal }) as Promise<MatchPlan>,
     plan: (request: ReconnectRequest) => client.rpc(quotaRpc).reconnectPlan(request, { signal }) as Promise<ReconnectPlan> }
 }
 

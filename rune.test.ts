@@ -1,4 +1,4 @@
-import { reconnectPlan } from "./quota-status"
+import { matchSignIn, reconnectPlan } from "./quota-status"
 import type { QuotaAccount, ReconnectRequest } from "./quota-rpc"
 import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
@@ -471,8 +471,12 @@ test("Rune cancels an active quota poll after the routed OpenAI run finishes", a
 test("Add account starts the routed browser method, retries a redirect and refreshes after success", async () => {
   const requests: any[][] = []
   let completed = false
-  const rune = mount(() => ok({ accounts: [] }), async (...args) => {
+  const rune = mount((_, method, input) => method === "matchSignIn"
+    ? ok(matchSignIn([{ ...account("New", true), label: requests[0][2].label }] as QuotaAccount[],
+      { attemptLabel: String(input.attemptLabel) }, new Map()))
+    : ok({ accounts: [] }), async (...args) => {
     const [method, path, body] = args
+    if (method === "PATCH") return { ok: true }
     requests.push(args)
     if (path.endsWith("/oauth")) return { ok: true, json: { data: { attemptID: "a/b", url: "https://example.test/login", paste: true } } }
     if (method === "GET") return { ok: true, json: { data: { status: completed ? "complete" : "pending" } } }
@@ -485,7 +489,7 @@ test("Add account starts the routed browser method, retries a redirect and refre
   expect(nodes.find(node => node.text === "Import accounts")?.disabled).toBe(false)
   await nodes.find(node => node.text === "Add account")!.onPress!()
   expect(rune.urls).toEqual(["https://example.test/login"])
-  expect(requests[0]).toEqual(["POST", "/api/integration/openai/connect/oauth", { methodID: "chatgpt-browser" },
+  expect(requests[0]).toEqual(["POST", "/api/integration/openai/connect/oauth", { methodID: "chatgpt-browser", label: expect.stringMatching(/^Codex /) },
     { server: "server-a", directory: "/a", timeout: 30 }])
   const press = (label: string) => rune.dialog()!.find(node => node.text === label)!.onPress!()
   await press("Open browser")

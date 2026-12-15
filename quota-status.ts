@@ -2,8 +2,32 @@ import type { Plugin } from "@opencode/plugin"
 import { accountBackupEntry, transferLimit } from "./account-transfer"
 import { legacyLogin, redeemCredit, savedLogin } from "./legacy-codex"
 import { accountReadings } from "./account-readings"
-import { quotaRpc, type QuotaAccount, type ReconnectPlan, type ReconnectRequest } from "./quota-rpc"
+import { quotaRpc, type MatchPlan, type MatchRequest, type QuotaAccount, type ReconnectPlan, type ReconnectRequest } from "./quota-rpc"
 import { exportErrors } from "./export-errors"
+
+function verifiedMatch(old: QuotaAccount, next: QuotaAccount) {
+  if (!old.identity || next.state !== "ready" || next.identity !== old.identity) return false
+  const [email, workspace] = JSON.parse(old.identity)
+  return !!email && !!workspace
+}
+
+export function matchSignIn(rows: QuotaAccount[], request: MatchRequest, expiry: Map<string, number>): MatchPlan {
+  const candidates = rows.filter(row => "newID" in request ? row.id === request.newID : row.label === request.attemptLabel)
+  if (candidates.length !== 1) throw new Error("Cannot identify new credential.")
+  const next = candidates[0]
+  const plan = { newID: next.id, label: next.email || "Codex (browser)" }
+  const matches = rows.filter(row => row.id !== next.id && verifiedMatch(row, next))
+  const old = matches.length === 1 ? matches[0] : undefined
+  if ("sourceID" in request) {
+    // An ID collision alone never authorizes replacement. Keep the working sign-in on a stale backup.
+    const collision = rows.find(row => row.id !== next.id && row.id === request.sourceID)
+    if ((collision && collision !== old) || matches.length > 1 ||
+        (old?.state === "ready" && (expiry.get(old.id) ?? Infinity) >= (expiry.get(next.id) ?? 0)))
+      return { ...plan, skip: true }
+  }
+  if (!old) return plan
+  return { newID: next.id, oldID: old.id, label: old.label, activate: old.active }
+}
 
 export function reconnectPlan(rows: QuotaAccount[], { id, identity, attemptLabel }: ReconnectRequest): ReconnectPlan {
   const old = rows.find(row => row.id === id)
@@ -11,10 +35,8 @@ export function reconnectPlan(rows: QuotaAccount[], { id, identity, attemptLabel
   if (candidates.length !== 1) throw new Error("Cannot identify new credential.")
   const next = candidates[0]
   // The client's snapshot only guards against a changed selection. Both identities come from the server.
-  if (old && old.identity && old.identity === identity && next.state === "ready" && next.identity === old.identity) {
-    const [email, workspace] = JSON.parse(old.identity)
-    if (email && workspace) return { newID: next.id, label: old.label, replace: true, activate: old.active }
-  }
+  if (old && old.identity === identity && verifiedMatch(old, next))
+    return { newID: next.id, label: old.label, replace: true, activate: old.active }
   return { newID: next.id, label: next.email || "Codex (browser)", replace: false, activate: false }
 }
 
@@ -32,7 +54,7 @@ export async function setupQuotaStatus(ctx: Plugin.Context, readings = accountRe
     return ""
   }
 
-  async function accounts(activeOnly = false, includeCreditExpiry = false) {
+  async function accounts(activeOnly = false, includeCreditExpiry = false, expiry?: Map<string, number>) {
     const [integration, active] = await Promise.all([ctx.integration.get({ integrationID: "openai" }), ctx.integration.connection.active("openai")])
     const activeID = active?.type === "credential" ? active.id : undefined
     const available = integration.data.connections.flatMap(account =>
@@ -45,6 +67,7 @@ export async function setupQuotaStatus(ctx: Plugin.Context, readings = accountRe
       const login = legacyLogin(value)
       if (!value || value.type !== "oauth") return { ...row, identity: await remembered(account.id),
         state: "unavailable", description: "Could not read sign-in. Retry or reconnect." }
+      expiry?.set(account.id, value.expires)
       row.exportable = !!accountBackupEntry(row, value)
       const emailHint = typeof value.metadata?.email === "string" ? value.metadata.email.toLowerCase() : ""
       const workspaceHint = typeof value.metadata?.accountID === "string" ? value.metadata.accountID : ""
@@ -105,6 +128,10 @@ export async function setupQuotaStatus(ctx: Plugin.Context, readings = accountRe
       // Send a duration, not a timestamp: remote client clocks can differ.
       const refreshAfterMs = readings.refreshAfterMs(active?.id)
       return { codexAvailable: true, accounts: rows, refreshAfterMs }
+    },
+    matchSignIn: async input => {
+      const expiry = new Map<string, number>()
+      return matchSignIn(await accounts(false, false, expiry), input as MatchRequest, expiry)
     },
     reconnectPlan: async input => reconnectPlan(await accounts(), input as ReconnectRequest),
     switchAccount: async input => {

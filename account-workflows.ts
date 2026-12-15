@@ -1,5 +1,5 @@
 import type { OpenCodeClient } from "@opencode/client"
-import type { QuotaAccount } from "./quota-rpc"
+import type { MatchPlan, MatchRequest, QuotaAccount } from "./quota-rpc"
 import { parseTransfers } from "./account-transfer"
 import { exportErrors, inactiveImportRequired } from "./export-errors"
 
@@ -9,7 +9,7 @@ type TransferEntry = ReturnType<typeof parseTransfers>[number]
 export const importErrors = {
   invalid: "Choose an OpenCode JSON export containing one or more ChatGPT accounts.",
   duplicate: "The selected backups contain duplicate accounts.",
-  existing: "The source account is already on this server.",
+  replace: "Could not finish matching the imported sign-in. Check saved accounts before retrying.",
   destination: "Could not check accounts on the destination server.",
   save: "OpenCode could not save the imported sign-in.",
   name: "Sign-in imported, but its name could not be updated. Check the saved account before continuing.",
@@ -18,7 +18,7 @@ export const importErrors = {
   transport: exportErrors.transport,
 } as const
 export type ImportFailureReason = keyof typeof importErrors
-export type ImportOutcome = { saved: number; reconnect: number; reconnectActive: boolean } |
+export type ImportOutcome = { saved: number; reconnect: number; reconnectActive: boolean; updated?: number; skipped?: number } |
   { reason: ImportFailureReason; saved: number; total: number }
 
 export function accountImportMessage(outcome: ImportOutcome) {
@@ -27,6 +27,10 @@ export function accountImportMessage(outcome: ImportOutcome) {
     return prefix + importErrors[outcome.reason]
   }
   const { saved, reconnect, reconnectActive } = outcome
+  if (outcome.updated || outcome.skipped) {
+    const summary = [`${saved - (outcome.updated ?? 0)} added`, `${outcome.updated ?? 0} updated`, `${outcome.skipped ?? 0} skipped`]
+    return summary.join(", ") + "." + (reconnect ? " Reconnect older sign-ins from Codex Usage." : "")
+  }
   if (saved === 1) {
     if (reconnectActive) return "Older sign-in imported and active. Reconnect it before using chat."
     return reconnect ? "Account imported. Reconnect it from Codex Usage." : "Account imported and selected."
@@ -36,7 +40,8 @@ export function accountImportMessage(outcome: ImportOutcome) {
   return reconnect ? message + " Reconnect older sign-ins from Codex Usage." : message
 }
 
-export async function importAccounts(client: CredentialClient, accounts: () => Promise<QuotaAccount[]>, bundles: string[], signal?: AbortSignal): Promise<ImportOutcome> {
+export async function importAccounts(client: CredentialClient, accounts: () => Promise<QuotaAccount[]>,
+  match: (request: MatchRequest) => Promise<MatchPlan>, bundles: string[], signal?: AbortSignal): Promise<ImportOutcome> {
   let saved = 0
   let total = 0
   const failed = (reason: ImportFailureReason) => ({ reason, saved, total })
@@ -55,7 +60,8 @@ export async function importAccounts(client: CredentialClient, accounts: () => P
   const existing = await accounts().catch(() => undefined)
   if (!existing) return failed("destination")
   const ids = new Set(existing.map(row => row.id))
-  if (entries.some(account => ids.has(account.id))) return failed("existing")
+  let updated = 0
+  let skipped = 0
   if (!existing.some(row => row.active)) {
     // OpenCode selects the first credential when the destination has no selection.
     const browser = entries.filter(account => account.value.methodID === "chatgpt-browser")
@@ -69,10 +75,45 @@ export async function importAccounts(client: CredentialClient, accounts: () => P
   let reconnectActive = false
   for (const { id, label, value } of entries) {
     signal?.throwIfAborted()
-    const credential = await client.create({ id, integrationID: "openai", label, value, activate: false }, options)
+    const collision = ids.has(id)
+    const browser = value.methodID === "chatgpt-browser"
+    if (collision && !browser) {
+      skipped++
+      continue
+    }
+    // Stage under a fresh ID on collision. The original remains usable until verification and activation succeed.
+    const credential = await client.create({ ...(collision ? {} : { id }), integrationID: "openai", label, value, activate: false }, options)
       .catch(() => undefined)
     if (!credential) return failed("save")
+    if (ids.has(credential.id)) {
+      // OpenCode may reuse a credential. Never remove a pre-existing row as staging cleanup.
+      skipped++
+      continue
+    }
     saved++
+    if (browser && ids.size) {
+      const plan = await match({ newID: credential.id, sourceID: id }).catch(() => undefined)
+      if (!plan || plan.newID !== credential.id || (plan.oldID && !ids.has(plan.oldID))) return failed("replace")
+      if (plan.skip || (collision && plan.oldID !== id)) {
+        if (!await client.remove({ credentialID: credential.id }, options).then(() => true, () => false)) return failed("replace")
+        saved--
+        skipped++
+        continue
+      }
+      if (plan.oldID) {
+        const old = { id: plan.oldID, label: plan.label, active: !!plan.activate || total === 1 }
+        try {
+          await handoff(client, old, credential.id, signal)
+        } catch {
+          return failed("replace")
+        }
+        ids.delete(old.id)
+        ids.add(credential.id)
+        updated++
+        continue
+      }
+    }
+    ids.add(credential.id)
     const renamed = await client.update({ credentialID: credential.id, label }, options).then(() => true, () => false)
     if (!renamed) return failed("name")
     if (value.methodID !== "chatgpt-browser") {
@@ -83,7 +124,7 @@ export async function importAccounts(client: CredentialClient, accounts: () => P
       if (!selected) return failed("select")
     }
   }
-  return { saved, reconnect, reconnectActive }
+  return { saved, reconnect, reconnectActive, ...(updated ? { updated } : {}), ...(skipped ? { skipped } : {}) }
 }
 
 export async function replaceAccount(credentialClient: OpenCodeClient["credential"], accounts: () => Promise<QuotaAccount[]>, oldID: string,
