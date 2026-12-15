@@ -1,5 +1,5 @@
 import { Plugin, Slot, Style } from "@opencode/plugin/gui"
-import { reconnectTarget, redeemResetCredit, replaceSignIn } from "./account-operations"
+import { signInTarget, redeemResetCredit, replaceSignIn } from "./account-operations"
 import { createEffect, createSignal, For, getOwner, onCleanup, onMount, runWithOwner, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { accountTransferIpc, setupAccountTransferDesktop } from "./account-transfer-desktop"
@@ -244,7 +244,7 @@ export default Plugin.define({
               setBusy(true)
               setError("")
               try {
-                const login = await beginBrowserSignIn(client.integration.oauth, reconnectTarget(client, account))
+                const login = await beginBrowserSignIn(client.integration.oauth, signInTarget(client, account))
                 if (!active()) return login.cancel()
                 setAttempt(login)
                 ctx.system.openExternal(login.url)

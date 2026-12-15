@@ -21,6 +21,7 @@ module.exports = function accountActions(ctx, { current, rpc, refresh, changed }
     const attempt = id => oauth + "/" + Server.EncodeUri(id)
     const cred = id => "/api/credential/" + Server.EncodeUri(id)
     return {
+      match: input => rpc(target, "matchSignIn", input),
       accounts: () => rpc(target, "accounts", {}),
       oauth: {
         connect: async ({ methodID, label }) => ({ data: await request("POST", oauth, { methodID, ...(label ? { label } : {}) }) }),
@@ -85,7 +86,7 @@ module.exports = function accountActions(ctx, { current, rpc, refresh, changed }
     Dialog.Open("connect")
     try {
       const server = client(target)
-      const attempt = await beginBrowserSignIn(server.oauth, account && { account, plan: input => rpc(target, "reconnectPlan", input), credential: server.credential })
+      const attempt = await beginBrowserSignIn(server.oauth, { account, match: server.match, plan: input => rpc(target, "reconnectPlan", input), credential: server.credential })
       if (login !== state || !current(target)) return attempt.cancel()
       state.attempt = attempt
       if (!/^https:\/\//i.test(attempt.url)) throw Error()
@@ -308,7 +309,7 @@ module.exports = function accountActions(ctx, { current, rpc, refresh, changed }
         bundles.push(await file("read", path))
         if (!current(target)) return
       }
-      const outcome = await importAccounts(server.credential, server.accounts, bundles)
+      const outcome = await importAccounts(server.credential, server.accounts, server.match, bundles)
       const message = accountImportMessage(outcome)
       if ("reason" in outcome) {
         if (current(target)) Toast.Error(message)

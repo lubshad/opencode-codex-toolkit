@@ -103,7 +103,7 @@ In the picker, click **⋯ Actions** or press **Ctrl+G** for **Add account**, **
 
 Chat, quota, reset credits, and images use the same OpenCode credential. An existing Codex browser sign-in needs no second login or linked profile. Older token-sharing and device-code credentials show **Reconnect** and are excluded from automatic rotation.
 
-For automatic replacement, update the server plugin and your Rune companion to 0.7.3 or later. Choose **Reconnect** and sign in to the intended workspace. If the verified email and workspace ID match the selected sign-in, the new credential replaces it and keeps its name. The toolkit remembers the last verified email and workspace ID so it can match expired sign-ins. If either differs or the match cannot be verified, the new account is saved separately. **Add account** always adds a sign-in. Existing duplicates are not merged automatically.
+Keep the server plugin and Rune companion on matching versions. Choose **Reconnect** and sign in to the intended workspace. If the verified email and workspace ID match the selected sign-in, the new credential replaces it and keeps its name. The toolkit remembers the last verified email and workspace ID so it can match expired sign-ins. If either differs or the match cannot be verified, the new account is saved separately. **Add account** updates a single verified match and preserves its saved name. Different workspaces stay separate. Existing duplicates are not merged automatically.
 
 ## Read quota and switch accounts
 
@@ -123,7 +123,7 @@ For accounts with credits, the open popover shows **Next credit expires** in loc
 
 **Export a backup.** Choose **⋯ → Export all** in Codex Usage. Every exportable account starts checked. Uncheck any you want to leave out, then export the selection to one native OpenCode JSON file. To back up just one ready account, you can also choose **Export account** in its actions.
 
-**Import a backup.** On the destination, choose **⋯ → Import accounts** and select one or more JSON files. Each file can contain one or more sign-ins. The toolkit checks for invalid entries and duplicate accounts before saving. A batch preserves the destination’s active account if it has one; a single imported browser sign-in becomes active for chat. If a batch stops partway through, the result says how many accounts were saved.
+**Import a backup.** On the destination, choose **⋯ → Import accounts** and select one or more JSON files. Each file can contain one or more sign-ins. The toolkit rejects invalid entries and repeated credential IDs within the selected files. For browser sign-ins, the server matches the verified email and workspace, even when the backup uses a different credential ID. A newer sign-in replaces a unique match and keeps its saved name. For working accounts, the later access-token expiry wins; equal or older backups are skipped. A conflicting credential ID alone never replaces an account. A batch preserves the destination’s active account if it has one; a single imported browser sign-in becomes active for chat. If a batch stops partway through, the result says how many accounts were saved.
 
 To import older sign-ins for reconnection, select a ChatGPT sign-in on the destination first or include a browser sign-in in the batch. You can also use native `opencode auth import <file>`. For an encrypted `.codex-account` backup from an older release, export again from the source as JSON.
 
@@ -170,7 +170,7 @@ Without `path`, the output is saved under `~/.local/share/opencode/disk-tmp/open
 | Browser callback cannot reach the server | In the sign-in dialog, expand **Signing in from another device?** and submit the redirect URL before the sign-in expires. |
 | Account shows **Reconnect** | Sign in with Codex browser (legacy). Other methods cannot supply all plugin features. A compatible sign-in can also show this action if usage verification fails. |
 | Server did not rotate | Check that the request hit a recognized Codex cap before any output and another eligible browser sign-in is saved on the same server. |
-| Account transfer fails | Check for HTTPS or loopback. Use native OpenCode JSON backups and check for duplicates across the selected files or accounts already saved on the destination. |
+| Account transfer fails | Check for HTTPS or loopback. Use native OpenCode JSON backups and check for repeated credential IDs across the selected files. |
 | Image generation unavailable | Check the active account’s included quota, credit settings and image entitlement. |
 
 ## npm package contents

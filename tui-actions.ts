@@ -1,6 +1,6 @@
 import type { Plugin } from "@opencode/plugin/tui"
 import { spawn } from "node:child_process"
-import { reconnectTarget, redeemResetCredit, replaceSignIn } from "./account-operations"
+import { signInTarget, redeemResetCredit, replaceSignIn } from "./account-operations"
 import { basename, join } from "node:path"
 import { browseBackup } from "./tui-file-picker"
 import { beginBrowserSignIn } from "./browser-sign-in"
@@ -18,8 +18,8 @@ function openBrowser(url: string) {
 }
 
 async function signIn(ctx: Plugin.Context, signal: AbortSignal, account?: QuotaAccount) {
-  const attempt = await beginBrowserSignIn(ctx.client.integration.oauth, reconnectTarget(ctx.client, account, signal), signal)
-  const success = () => account ? attempt.message() : "Account connected."
+  const attempt = await beginBrowserSignIn(ctx.client.integration.oauth, signInTarget(ctx.client, account, signal), signal)
+  const success = () => attempt.message()
   let complete = false
   try {
     signal.throwIfAborted()

@@ -55,7 +55,8 @@ test("a corrected redirect uses the same terminal attempt; dismissing a pending 
     const calls: string[] = []
     let complete = false
     const perform = accountActions({
-      client: { rpc: () => ({}), integration: { oauth: {
+      client: { rpc: () => ({ matchSignIn: async () => ({ newID: "new", label: "Work" }) }),
+        credential: { update: async () => { calls.push("rename") } }, integration: { oauth: {
         connect: async () => { calls.push("connect"); return { data: { attemptID: "one", url: "about:blank", paste: true } } },
         status: async () => ({ data: { status: complete ? "complete" : "pending" } }),
         complete: async ({ attemptID, code }: { attemptID: string; code: string }) => {
@@ -67,8 +68,8 @@ test("a corrected redirect uses the same terminal attempt; dismissing a pending 
       } } },
       ui: { dialog: { prompt: async () => inputs.shift() }, toast: { show() {} } },
     } as unknown as Plugin.Context, new AbortController().signal)
-    assert.equal(await perform("Add account"), dismiss ? undefined : "Account connected.")
-    assert.deepEqual(calls, ["connect", "one:bad", dismiss ? "cancel" : "one:correct"])
+    assert.equal(await perform("Add account"), dismiss ? undefined : "Account added")
+    assert.deepEqual(calls, ["connect", "one:bad", ...(dismiss ? ["cancel"] : ["one:correct", "rename"])])
   }
 })
 
