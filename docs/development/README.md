@@ -8,19 +8,19 @@ Install Node.js, npm, and Bun. The [release action](../../.github/actions/packag
 
 ```sh
 npm ci
-npm run build:rune
+npm run build:desktop
 bun --conditions=browser test
 npm pack --dry-run
 ```
 
 - `--conditions=browser` selects Solid's reactive browser build, which the sign-in polling test needs.
-- `npm run build:rune` generates `rune/workflows.js`, which the Rune tests load. Rebuild it after changing the workflow source.
-- `npm pack --dry-run` runs `prepack` to build the package. Confirm the list includes `rune/workflows.js`, the Rune manifest, entrypoint, and both `rune/quota-*.js` modules.
-- For iterative builds without packing, use `npm run build` or run `build:server`, `build:tui`, and `build:rune` individually as needed.
+- `npm run build:desktop` generates `rune/workflows.js`, which the desktop tests load. Rebuild it after changing the workflow source.
+- `npm pack --dry-run` runs `prepack` to build the package. Confirm the list includes `rune/workflows.js`, the desktop manifest, entrypoint, and both `rune/quota-*.js` modules.
+- For iterative builds without packing, use `npm run build` or run `build:server`, `build:tui`, and `build:desktop` individually as needed.
 
 ## Try a local build in OpenCode
 
-Run `npm run build` (or `npm run update:all`) to rebuild the server, TUI, and native desktop UI. Only `npm run update:rune` installs a manual fallback. That copy takes priority over package discovery; move it outside the plugins directory before testing registration.
+Run `npm run build` (or `npm run update:all`) to rebuild the server, TUI, and native desktop UI. For desktop-only changes, `npm run update:desktop` runs `build:desktop`. Both update commands build in the checkout. If you previously installed a manual copy, move it outside the desktop plugins directory and reopen OpenCode Dev so it can discover the package.
 
 After `npm run build`, replace the npm entry in your global OpenCode config's `plugins` array with the **absolute path to the checkout directory**, not an individual source or bundle file:
 
@@ -31,9 +31,9 @@ After `npm run build`, replace the npm entry in your global OpenCode config's `p
 }
 ```
 
-The directory's `package.json` resolves all three parts. Open a Desktop session or run `/codex` in the TUI and verify **Codex Usage** appears. When testing account changes, use sign-ins you control on a test server: switching changes the active account on the whole server, importing can change that selection, and reset redemption consumes a real credit. Use the unit tests for cap handling and reset-related checks rather than exhausting real quota or redeeming a real credit.
+The directory's `package.json` resolves all three parts. Open a session in OpenCode Dev or run `/codex` in the TUI and verify **Codex Usage** appears. When testing account changes, use sign-ins you control on a test server: switching changes the active account on the whole server, importing can change that selection, and reset redemption consumes a real credit. Use the unit tests for cap handling and reset-related checks rather than exhausting real quota or redeeming a real credit.
 
-In OpenCode Dev, check that `/api/plugin` advertises `features.gui` for the toolkit and `/api/plugin/gui?id=opencode-codex-toolkit` points to `rune/plugin.toml` on the local server. Verify the package trust prompt, badge and sidebar. The following preview bypasses capability checks and package discovery. For UI iteration, launch the app with `--plugin-dir "$PWD/rune"` and open a session. Verify both the badge and `/codex` open the native popover below the badge. To verify registration without a live account, use Rune's built-in session scene:
+In OpenCode Dev, check that `/api/plugin` advertises `features.gui` for the toolkit and `/api/plugin/gui?id=opencode-codex-toolkit` points to `rune/plugin.toml` on the local server. Verify the package trust prompt, badge and sidebar. The following preview bypasses capability checks and package discovery. For UI iteration, launch the app with `--plugin-dir "$PWD/rune"` and open a session. Verify both the badge and `/codex` open the native popover below the badge. To verify registration without a live account, use OpenCode Dev's built-in session scene:
 
 ```sh
 opencode-dev --scene session --snap /path/to/scene.png --tree /path/to/tree.json --plugin-dir "$PWD/rune"
@@ -50,7 +50,7 @@ The tree should contain a **Show Codex usage** button. See the [Rune API researc
 | Quota interpretation and refresh | [`rune/quota-display.js`](../../rune/quota-display.js) selects windows and interprets readings; [`rune/quota-refresh.js`](../../rune/quota-refresh.js) decides which replies to apply and when to poll. Both clients use these modules. |
 | Quota monitoring | [`src/quota/monitor.ts`](../../src/quota/monitor.ts) handles primary model requests. [`src/quota/readings.ts`](../../src/quota/readings.ts) owns per-workspace deadlines, pending reads and retry timing. [`src/quota/status.ts`](../../src/quota/status.ts) emits an empty update event; both displays request cached readings on receipt. |
 | Server account readings | [`src/accounts/readings.ts`](../../src/accounts/readings.ts) coordinates usage, credit expiry, and cooldown across status, rotation, redemption, and cleanup. |
-| Rune badge, native popover, and quota RPC | [`rune/init.js`](../../rune/init.js) registers the Rune UI, scopes requests to the routed server, and handles the popover's refresh and account actions. |
+| Desktop badge, native popover, and quota RPC | [`rune/init.js`](../../rune/init.js) registers the desktop UI, scopes requests to the routed server, and handles the popover's refresh and account actions. |
 | Browser sign-in and redirect retries | [`src/auth/browser-sign-in.ts`](../../src/auth/browser-sign-in.ts) owns a single OAuth attempt, including polling, redirect retries, cancellation, and completion. Desktop and terminal own their prompts. |
 | Verified replacement and reset-credit retries (both displays) | [`src/accounts/operations.ts`](../../src/accounts/operations.ts) rechecks the confirmed identity before changing credentials and retains a redemption key when a reply is lost. Each display owns its prompt and feedback. |
 | Quota freshness and browser credential checks | [`src/quota/readings.ts`](../../src/quota/readings.ts) owns pending reads, adaptive refresh delays and rotation snapshots per plugin instance. [`src/quota/status.ts`](../../src/quota/status.ts) resolves credentials and invalidates readings after redemption; [`src/auth/legacy-codex.ts`](../../src/auth/legacy-codex.ts) verifies workspace identity and calls Codex. |

@@ -1,6 +1,6 @@
 {
   "name": "opencode-codex-toolkit",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "description": "OpenCode V2 plugin for ChatGPT Codex quota, account switching and transfer, subscription-cap retries, and image generation.",
   "homepage": "https://github.com/lubshad/opencode-codex-toolkit#readme",
   "keywords": [
@@ -22,9 +22,6 @@
     "./gui-experimental": "./rune/plugin.toml",
     "./tui": "./dist/tui.js"
   },
-  "bin": {
-    "opencode-codex-toolkit": "./bin/codex-toolkit.js"
-  },
   "files": [
     "dist/index.js",
     "dist/tui.js",
@@ -41,10 +38,10 @@
   "scripts": {
     "build:server": "bun build src/index.ts --target=node --format=esm --external '@opencode/*' --outfile dist/index.js",
     "build:tui": "vite build --config vite.tui.config.ts",
-    "build": "npm run build:server && npm run build:tui && npm run build:rune",
+    "build": "npm run build:server && npm run build:tui && npm run build:desktop",
     "prepack": "npm run build",
-    "build:rune": "bun build src/rune/file-bridge.cjs --target=node --format=cjs --minify --outfile dist/rune-file-bridge.cjs && bun build src/rune/workflows.ts --target=browser --format=cjs --outfile rune/workflows.js",
-    "update:rune": "npm run build:rune && node bin/codex-toolkit.js install-rune",
+    "build:desktop": "bun build src/rune/file-bridge.cjs --target=node --format=cjs --minify --outfile dist/rune-file-bridge.cjs && bun build src/rune/workflows.ts --target=browser --format=cjs --outfile rune/workflows.js",
+    "update:desktop": "npm run build:desktop",
     "update:all": "npm run build"
   },
   "dependencies": {
