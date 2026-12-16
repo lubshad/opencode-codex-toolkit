@@ -7,7 +7,7 @@ export default defineConfig({
   build: {
     target: "esnext", minify: false, emptyOutDir: false,
     commonjsOptions: { include: [/node_modules/, /rune\/quota-/] },
-    lib: { entry: "tui.tsx", formats: ["es"], fileName: () => "tui.js" },
+    lib: { entry: "src/tui/index.tsx", formats: ["es"], fileName: () => "tui.js" },
     rollupOptions: { external: id => isBuiltin(id) || /^(solid-js|@opencode\/|@opentui\/)/.test(id) },
   },
 })
