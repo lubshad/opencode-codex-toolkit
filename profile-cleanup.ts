@@ -14,7 +14,7 @@ export function watchProfileRemoval(ctx: Plugin.Context, directory = profilesDir
   async function reconcile() {
     try {
       const accounts = new Map<string, boolean>()
-      for (const prefix of ["profile/", "identity/", "quota/", "credit-expiry/", "history/"]) {
+      for (const prefix of ["profile/", "identity/", "quota/", "warm/", "credit-expiry/", "history/"]) {
         let after: string | undefined
         do {
           const page = await ctx.storage.scan({ prefix, after, limit: 100 })

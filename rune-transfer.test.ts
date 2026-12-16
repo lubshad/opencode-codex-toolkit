@@ -48,7 +48,7 @@ function spawnBridge({ args }: { args: string[] }, onPrepared?: () => void) {
   }
 }
 
-test("Rune and Desktop reject oversized backup files and do not leave partial exports", async () => {
+test("Native desktop and TUI reject oversized backup files and do not leave partial exports", async () => {
   const directory = await mkdtemp(join(tmpdir(), "codex-transfer-limit-"))
   const { fileBridge } = rune("./workflows")
   const input = join(directory, "large.json")
@@ -69,7 +69,7 @@ test("Rune and Desktop reject oversized backup files and do not leave partial ex
 })
 
 for (const endpoint of ["http://127.0.0.1:4000", "https://server.example.test"]) {
-  test("Rune and Desktop exchange a private single-account backup via " + endpoint, async () => {
+  test("Native desktop and TUI exchange a private single-account backup via " + endpoint, async () => {
     const directory = await mkdtemp(join(tmpdir(), "rune-transfer-"))
     const target = { serverId: "connected", directory: "/project" }
     const path = join(directory, "selected.json")

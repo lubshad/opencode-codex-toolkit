@@ -2,7 +2,7 @@ const ui = require("@opencode/ui")
 const { accountImportMessage, beginBrowserSignIn, replaceAccount, importAccounts, fileBridge } = require("./workflows")
 
 module.exports = function accountActions(ctx, { current, rpc, refresh, changed }) {
-  const { App, Server, Servers, Workspace, Process, System, Dialog, Toast, Popover } = ctx.services
+  const { App, Server, Servers, Workspace, System, Dialog, Toast, Popover } = ctx.services
   // Finder-launched apps do not always inherit the shell's Homebrew PATH.
   const nodePrograms = App?.Platform === "macos" ? ["node", "/opt/homebrew/bin/node", "/usr/local/bin/node"] : ["node"]
   let login
@@ -214,7 +214,7 @@ module.exports = function accountActions(ctx, { current, rpc, refresh, changed }
 
   async function file(action, path) {
     for (const program of nodePrograms) {
-      const result = await Process.RunAsync({
+      const result = await ctx.services.Process.RunAsync({
         program, args: ["--input-type=commonjs", "-e", fileBridge, "--", action, path || ""], timeout: 300,
       })
       if (result.ok) return result.stdout
@@ -227,7 +227,7 @@ module.exports = function accountActions(ctx, { current, rpc, refresh, changed }
     const failure = () => Error("Could not save the backup. Check that Node.js is available and the folder is writable.")
     for (const program of nodePrograms) {
       if (!current(target) || !Server.CanWrite()) return
-      const child = Process.Spawn({
+      const child = ctx.services.Process.Spawn({
         program, args: ["--input-type=commonjs", "-e", fileBridge, "--", replace ? "replace" : "write", path],
         keepStdin: true, timeout: 60,
       })

@@ -1,6 +1,6 @@
 # Native Rune companion research
 
-Verified against [OpenCode Rune `v0.0.0-dev-557`](https://github.com/anomalyco/opencode-rune/tree/v0.0.0-dev-557). Rune does not load the toolkit's Electron `./gui-experimental` export as GUI code. Ship a separate Rune folder alongside the existing OpenCode server plugin; the Electron and TUI entrypoints remain separate. [Issue #1633](https://github.com/anomalyco/opencode-rune/issues/1633) documents the mismatch and a successful port using the separate Rune host.
+Since toolkit 0.8.0, `./gui-experimental` exports `./rune/plugin.toml`. OpenCode Dev discovers it through the [local server](https://github.com/anomalyco/opencode/blob/dev/packages/desktop/apps/desktop/src/plugin_host/runtime/sidecar/fetch.rs). A manual user install takes priority. [Installed and package plugins](https://github.com/anomalyco/opencode/blob/dev/packages/desktop/crates/opencode-plugin-spec/docs/api.md#capability) need explicit `process` and `server-write` declarations. The older Rune notes below describe the underlying runtime and manual fallback, verified against dev-557.
 
 ## Manifest, installation and trust
 

@@ -36,3 +36,35 @@ test("refresh events share pending reads and use adaptive expiry after completio
     await refresh
   }
 })
+
+test("healthy backups use a 15-minute deadline, expected resets shorten it, manual reads coalesce", async ({ mock }) => {
+  let now = 1_800_000_000_000
+  mock.method(Date, "now", () => now)
+  let calls = 0
+  let reset = now + 3600_000
+  mock.method(globalThis, "fetch", async () => {
+    calls++
+    return Response.json({ email: "user@example.org", account_id: "team", rate_limit: {
+      allowed: true, limit_reached: false,
+      primary_window: { limit_window_seconds: 18000, used_percent: calls === 1 ? 70 : 0, reset_at: reset / 1000 },
+    } })
+  })
+  const cache = quotaReadings()
+  const login = { accountID: "team", access: "fixture" }
+  await cache.read("backup", login, "inactive")
+  now += 899_999
+  await cache.read("backup", login, "inactive")
+  assert.equal(calls, 1)
+  now++
+  reset = now + 12_000
+  assert.equal((await cache.read("backup", login, "inactive")).windows[0].remaining, 100)
+  assert.equal(cache.refreshAfterMs("backup", "inactive"), 12_000)
+  now = reset
+  reset += 3600_000
+  await cache.read("backup", login, "inactive")
+  assert.equal(calls, 3)
+  await Promise.all([cache.read("backup", login, "manual"), cache.read("backup", login, "manual")])
+  assert.equal(calls, 4)
+  await cache.read("backup", login)
+  assert.equal(calls, 4)
+})

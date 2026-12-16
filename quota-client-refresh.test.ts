@@ -37,3 +37,27 @@ test("a background failure preserves the last good account reading", async () =>
   assert.equal(snapshot.active?.id, "work")
   assert.equal(snapshot.error, false)
 })
+
+test("a run finishing during a menu read queues a single activity refresh", async () => {
+  const opening = Promise.withResolvers<QuotaStatus>()
+  const requests: unknown[] = []
+  const client = quotaRefresh(async options => {
+    requests.push(options)
+    return requests.length === 1 ? opening.promise : status("new")
+  }, () => {})
+  const menu = client.refreshMenu()
+  const final = client.refreshActivity()
+  const overlap = client.refreshActivity()
+  opening.resolve(status("old"))
+  const [, result] = await Promise.all([menu, final, overlap])
+  assert.equal(result.active?.id, "new")
+  assert.equal(requests.length, 2)
+})
+
+test("only a deliberate manual refresh requests fresh provider data", async () => {
+  const flags: unknown[] = []
+  const client = quotaRefresh(async options => { flags.push(options.manual); return status("work") }, () => {})
+  await client.refreshMenu(true)
+  await client.refreshManual()
+  assert.deepEqual(flags, [undefined, true])
+})

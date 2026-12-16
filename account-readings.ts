@@ -1,13 +1,15 @@
 import type { Plugin } from "@opencode/plugin"
 import { tokenHistoryCache } from "./token-history"
-import { quotaReadings } from "./quota-readings"
+import { inactiveInterval as recheckMs, quotaReadings, type ReadPolicy } from "./quota-readings"
 import { creditExpiryCache } from "./credit-expiry-cache"
 import { readWorkspaceName, type LegacyLogin, type redeemCredit } from "./legacy-codex"
 
-type Cooldown = { until: number; known: boolean }
+type Cooldown = { until: number; known: boolean; nextCheck?: number; cappedAt?: number }
+type WarmResult = "active" | "warmed" | "blocked" | "failed" | "capped" | "skipped"
+type WarmRecord = { at?: number; result?: WarmResult; reason?: string; lastWarmedAt?: number; recoveredAt?: number }
 
-export function accountReadings(storage: Plugin.Context["storage"]) {
-  const usage = quotaReadings()
+export function accountReadings(storage: Plugin.Context["storage"], clock = () => Date.now()) {
+  const usage = quotaReadings(clock)
   const history = tokenHistoryCache(storage)
   const expiry = creditExpiryCache(storage)
   const workspaceNames = new Map<string, {
@@ -25,16 +27,109 @@ export function accountReadings(storage: Plugin.Context["storage"]) {
     return result
   }
 
+  async function block(id: string) {
+    return await storage.get(`quota/${id}`) as Cooldown | undefined
+  }
+
+  async function recover(id: string, time: number) {
+    const key = `warm/${id}`
+    const previous = await storage.get(key) as WarmRecord | undefined
+    await storage.set(key, { ...previous, recoveredAt: time })
+    await storage.remove(`quota/${id}`)
+  }
+
+  // This runs inside the per-account queue. A fresh dashboard read can resolve a
+  // block before the next scheduled check; a cached pre-cap read cannot.
+  async function reconcile(id: string, reading: Awaited<ReturnType<typeof usage.read>>, current?: Cooldown) {
+    const time = clock()
+    if (current?.cappedAt && reading.observed < current.cappedAt) return current
+    if (reading.included) {
+      if (current && current.until > time) await recover(id, time)
+      return undefined
+    }
+    const exhausted = reading.windows.filter(w => w.remaining === 0)
+    const resets = exhausted.map(w => w.reset).filter((t): t is number => t !== null && t > time)
+    const until = exhausted.length && resets.length === exhausted.length
+      ? Math.max(...resets) : current?.until
+    if (!until || until <= time) return undefined
+    const updated = { ...current, until, known: resets.length > 0 || !!current?.known,
+      nextCheck: reading.observed + recheckMs }
+    if (current?.until !== updated.until || current.nextCheck !== updated.nextCheck) {
+      await storage.set(`quota/${id}`, updated)
+    }
+    return updated
+  }
+
+  async function scan<T>(prefix: string) {
+    const records = new Map<string, T>()
+    let after: string | undefined
+    do {
+      const page = await storage.scan({ prefix, after, limit: 100 })
+      for (const { key, value } of page.entries) records.set(key.slice(prefix.length), value as T)
+      after = page.next
+    } while (after)
+    return records
+  }
+
+  // Only local metadata is needed on the normal message path. Read persisted
+  // state so a recovery in another window or before a restart is not lost.
+  async function recoveryCandidates(start: number, now: number) {
+    const [blocks, results] = await Promise.all([scan<Cooldown>("quota/"), scan<WarmRecord>("warm/")])
+    const ids = new Map<string, "check" | "warm">()
+    for (const [id, cooldown] of blocks) {
+      if (cooldown.until <= now || (cooldown.nextCheck ?? 0) > now) continue
+      ids.set(id, (results.get(id)?.lastWarmedAt ?? -1) >= start ? "check" : "warm")
+    }
+    for (const [id, record] of results) {
+      if ((record.lastWarmedAt ?? -1) >= start) continue
+      const cooldown = blocks.get(id)
+      if (cooldown && cooldown.until > now) continue
+      if ((record.recoveredAt ?? -1) >= start ||
+          (record.result === "blocked" && (record.at ?? -1) >= start && cooldown && cooldown.until <= now)) {
+        ids.set(id, "warm")
+      }
+    }
+    return ids
+  }
+
+  function recordWarm(id: string, at: number, result: WarmResult, reason?: string) {
+    return run(id, async () => {
+      const key = `warm/${id}`
+      const previous = await storage.get(key) as WarmRecord | undefined
+      const lastWarmedAt = result === "warmed" || result === "active" ? at : previous?.lastWarmedAt
+      await storage.set(key, { at, result, ...(reason ? { reason } : {}),
+        ...(lastWarmedAt != null ? { lastWarmedAt } : {}) })
+    })
+  }
+
   return {
-    history,
-    read: (id: string, login: LegacyLogin, includeCreditExpiry: boolean) => run(id, async () => {
-      const reading = await usage.read(id, login)
-      const creditExpiry = await expiry.read(id, reading.identity, reading.resetCredits, includeCreditExpiry, login).catch(() => null)
-      return { ...reading, creditExpiry }
-    }),
-    workspaceName(id: string, login: LegacyLogin) {
+    history, recoveryCandidates, recordWarm,
+    onChange: usage.onChange,
+    lastChecked: (id: string) => usage.current(id)?.observed,
+    due(id: string, active: boolean) {
+      const entry = usage.current(id)
+      return !entry || entry[active ? "active" : "inactive"] <= clock()
+    },
+    read(id: string, login: LegacyLogin, includeCreditExpiry: boolean, policy: ReadPolicy = "active") {
+      // A manual request queued behind another live read shares its result.
+      const before = usage.current(id)
+      return run(id, async () => {
+        const current = usage.current(id)
+        const mode = policy === "manual" && (before?.pending || current !== before) ? "active" : policy
+        const reading = await usage.read(id, login, mode)
+        if (mode !== "cached") {
+          try {
+            await reconcile(id, reading, await block(id))
+          } catch { /* A storage failure must not hide a verified quota reading. */ }
+        }
+        const creditExpiry = await expiry.read(id, reading.identity, reading.resetCredits, includeCreditExpiry, login).catch(() => null)
+        return { ...reading, creditExpiry }
+      })
+    },
+    workspaceName(id: string, login: LegacyLogin, cachedOnly = false) {
       const cached = workspaceNames.get(id)
       if (cached?.accountID === login.accountID && cached.expires > Date.now()) return cached.result
+      if (cachedOnly) return cached?.accountID === login.accountID ? cached.result : undefined
       const result = readWorkspaceName(login).catch(() => undefined)
       const entry = { accountID: login.accountID, expires: Infinity, result }
       workspaceNames.set(id, entry)
@@ -46,15 +141,42 @@ export function accountReadings(storage: Plugin.Context["storage"]) {
     refreshAfterMs: usage.refreshAfterMs,
     invalidate: usage.invalidate,
     recordCap: (id: string, now: number, reset?: number) => run(id, async () => {
-      const previous = await storage.get(`quota/${id}`) as Cooldown | undefined
-      if (reset || !previous?.known || previous.until <= now) {
-        await storage.set(`quota/${id}`, { until: reset ?? now + 300_000, known: !!reset })
-      }
+      usage.invalidate(id)
+      const previous = await block(id)
+      const keep = !reset && previous?.known && previous.until > now
+      await storage.set(`quota/${id}`, {
+        until: keep ? previous.until : reset ?? now + 300_000, known: !!(keep || reset),
+        cappedAt: now, nextCheck: now + recheckMs,
+      })
     }),
-    rotation: (id: string, now: number) => run(id, async () => {
-      const cooldown = await storage.get(`quota/${id}`) as Cooldown | undefined
-      if (cooldown && cooldown.until > now) return { cooldown, windows: [] }
-      return { windows: await usage.rotationWindows(id, now) }
+    rotation: (id: string, now: number, resolve?: () => Promise<LegacyLogin | undefined>, purpose: "rotation" | "warming" = "rotation") => run(id, async () => {
+      const cooldown = await block(id)
+      if (!cooldown || cooldown.until <= now) {
+        if (!resolve || purpose === "warming") return { windows: await usage.rotationWindows(id, now) }
+        try {
+          const login = await resolve()
+          if (!login) return { windows: [], unavailable: true }
+          const reading = await usage.read(id, login, "inactive")
+          const blocked = await reconcile(id, reading, cooldown)
+          return { windows: reading.windows, cooldown: blocked, unavailable: !reading.included }
+        } catch {
+          return { windows: [], unavailable: true }
+        }
+      }
+      if (!resolve || (cooldown.nextCheck ?? 0) > now) return { cooldown, windows: [] }
+      // Reserve the next check before networking, including failures and restarts.
+      const deferred = { ...cooldown, nextCheck: now + recheckMs }
+      await storage.set(`quota/${id}`, deferred)
+      try {
+        const login = await resolve()
+        if (!login) return { cooldown: deferred, windows: [], reason: "credential-unavailable" }
+        const reading = await usage.read(id, login)
+        const remaining = await reconcile(id, reading, deferred)
+        if (!remaining && reading.included) return { windows: reading.windows }
+        return { cooldown: remaining ?? deferred, windows: [] }
+      } catch {
+        return { cooldown: deferred, windows: [], reason: "quota-unavailable" }
+      }
     }),
     async redeem(id: string, consume: () => ReturnType<typeof redeemCredit>) {
       if (redeeming.has(id)) throw new Error("A reset is already in progress.")
@@ -63,7 +185,7 @@ export function accountReadings(storage: Plugin.Context["storage"]) {
         return await run(id, async () => {
           try {
             const outcome = await consume()
-            if (outcome === "reset" || outcome === "alreadyRedeemed") await storage.remove(`quota/${id}`)
+            if (outcome === "reset" || outcome === "alreadyRedeemed") await recover(id, clock())
             return outcome
           } finally {
             usage.invalidate(id)
@@ -75,6 +197,7 @@ export function accountReadings(storage: Plugin.Context["storage"]) {
     remove: (id: string) => run(id, async () => {
       usage.invalidate(id)
       workspaceNames.delete(id)
+      await storage.remove(`warm/${id}`)
       await history.remove(id)
       try { await expiry.clear(id) }
       finally { await storage.remove(`quota/${id}`) }

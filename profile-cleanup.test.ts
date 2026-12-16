@@ -8,7 +8,7 @@ import { profileName, watchProfileRemoval } from "./profile-cleanup"
 
 test("cleanup in a shared home only retires folders linked by this server's profile records", async () => {
   const directory = await mkdtemp(join(tmpdir(), "codex-shared-profiles-"))
-  const keys = new Set(["profile/removed", "profile/live", "identity/expired", "quota/other"])
+  const keys = new Set(["profile/removed", "profile/live", "identity/expired", "quota/other", "warm/removed"])
   const done = Promise.withResolvers<void>()
   try {
     for (const id of ["removed", "live", "other"]) await mkdir(join(directory, profileName(id)))

@@ -1,5 +1,6 @@
 id = "opencode-codex-toolkit"
 name = "Codex Usage"
-version = "1.2.0"
+version = "1.2.1"
 contract = "1.15"
+capabilities = ["process", "server-write"]
 description = "Show Codex quota and manage saved ChatGPT sign-ins on the connected OpenCode server."

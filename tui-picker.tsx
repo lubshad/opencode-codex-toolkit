@@ -82,7 +82,7 @@ export function pickAccount(ctx: Plugin.Context, accounts: Accessor<readonly Quo
         { bind: "return", run: () => choose() },
         { bind: "ctrl+u", run: () => updateFilter("") },
         { bind: "ctrl+g", run: openActions },
-        ...(failed() ? [{ bind: "ctrl+r", run: retry }] : []),
+        { bind: "ctrl+r", run: retry },
       ] }))
 
       return (
@@ -115,7 +115,7 @@ export function pickAccount(ctx: Plugin.Context, accounts: Accessor<readonly Quo
                   const selected = () => i() === index()
                   const fg = () => selected() ? theme().text.action.primary.focused : theme().text.base
                   const muted = () => selected() ? fg() : theme().text.muted
-                  const label = account.state === "ready" ? account.label
+                  const label = account.state === "ready" ? account.label + (account.stale ? " · Stale" : "")
                     : `${account.label} · ${account.state === "reconnect" ? "Reconnect" : "Unavailable"}`
                   const inline = `${quota.window} ${quota.short} · W ${quota.weekly} · ${quota.credits} cr`
                   return (
@@ -149,7 +149,7 @@ export function pickAccount(ctx: Plugin.Context, accounts: Accessor<readonly Quo
           <box flexDirection="row" flexWrap="wrap" columnGap={2} backgroundColor={footer().background.base}>
             <text fg={footer().text.muted}>Enter Details</text>
             <text fg={footer().text.base} onMouseUp={openActions}>Ctrl+G Actions</text>
-            <Show when={failed()}><text fg={footer().text.base} onMouseUp={retry}>Ctrl+R Retry</text></Show>
+            <text fg={footer().text.base} onMouseUp={retry}>Ctrl+R {failed() ? "Retry" : "Refresh"}</text>
           </box>
         </box>
       )

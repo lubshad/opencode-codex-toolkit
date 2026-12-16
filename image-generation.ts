@@ -90,7 +90,7 @@ export async function setupImageGeneration(ctx: Plugin.Context) {
         const login = active?.type === "credential" && active.method === "oauth"
           ? legacyLogin(await ctx.integration.connection.resolve(active))
           : undefined
-        if (!active || !login) {
+        if (active?.type !== "credential" || !login) {
           throw new Error("Select a Codex browser (legacy) sign-in in Codex Usage. No image request was sent.")
         }
         const request = input as ImageRequest

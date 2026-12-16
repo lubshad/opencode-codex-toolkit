@@ -2,7 +2,7 @@
 
 `opencode-codex-toolkit` brings **Codex Usage** to OpenCode V2. See what quota you have left, manage saved ChatGPT sign-ins, and keep working when an eligible account hits its subscription cap.
 
-**Available in Rune, Electron Desktop, and the TUI.** The Rune native companion is included in the npm package.
+**Available in OpenCode Dev and the TUI.** One package includes the server plugin, native desktop UI, and terminal controls.
 
 [npm package](https://www.npmjs.com/package/opencode-codex-toolkit) · [Developer README](https://github.com/lubshad/opencode-codex-toolkit/blob/main/docs/development/README.md) · [AI discovery index](https://github.com/lubshad/opencode-codex-toolkit/blob/main/llms.txt)
 
@@ -15,9 +15,9 @@
 - **[Synchronize 5-hour cycles](#synchronized-5-hour-warming).** Warm all eligible Codex browser sign-ins together on the first primary OpenAI message of each 5-hour cycle so their windows reset at the same time.
 - **[Generate and edit images](#generate-or-edit-an-image).** Ask for an image or provide references for an edit. The `generate_image` tool uses included Codex usage and reports the saved file path.
 
-**Codex Usage sidebar** · Monthly usage and estimated API costs for six sample accounts in Rune.
+**Codex Usage sidebar** · Monthly usage and estimated API costs for six sample accounts in OpenCode Dev.
 
-![Codex Usage sidebar in Rune with a monthly token breakdown, daily charts and estimated costs for six sample accounts.](https://raw.githubusercontent.com/lubshad/opencode-codex-toolkit/main/docs/images/codex-usage-sidebar.png)
+![Codex Usage sidebar in OpenCode Dev with a monthly token breakdown, daily charts and estimated costs for six sample accounts.](https://raw.githubusercontent.com/lubshad/opencode-codex-toolkit/main/docs/images/codex-usage-sidebar.png)
 
 **Codex Usage popover** · Remaining quota, reset times and reset credits.
 
@@ -34,23 +34,24 @@ Use OpenCode V2 with the [server and Desktop plugin APIs](https://opencode.ai/do
 }
 ```
 
-OpenCode resolves the package from npm. One entry loads the server, Electron, and TUI components; you do not need to run `npm install` in your project or install Bun or the Codex CLI. Rune needs the separate companion below.
+OpenCode resolves the package from npm. OpenCode Dev discovers the native UI through its local server. Approve **Codex Usage** when prompted. The plugin uses `server-write` for quota and usage requests and account changes, and `process` for the local Node.js account backup helper.
 
+- **OpenCode Dev:** Click **Codex Usage** in the session header or run **`/codex`**. Click **↗** in the popover to open the usage sidebar.
 - **Terminal (TUI):** Run `opencode`, then type **`/codex`**. Use **↑/↓** to select an account and **Enter** to view quota bars, reset times, and account actions.
-- **Desktop (Electron):** Open the **Codex Usage** badge in the session header.
-- **Desktop (Rune):** Install the [native companion](#opencode-rune), then open the **Codex Usage** badge or run **`/codex`** in a session.
 
-Open **⋯ → Add account** if you need a compatible sign-in. In Rune and Electron Desktop, **Add account** is shown directly when no accounts are saved. Use **Codex browser (legacy)** (`chatgpt-browser`), not an OpenAI API key, device-code sign-in, or token-sharing sign-in.
+**Upgrading from a manual Rune install?** A manual copy takes priority over the package. Move `<Rune data>/plugins/opencode-codex-toolkit/` outside the plugins directory, then reopen OpenCode Dev. Keep the backup until you see the badge. For the older Electron client, pin `opencode-codex-toolkit@0.7.5`; version 0.8.0 replaces the Electron UI.
 
-## OpenCode Rune
+Open **⋯ → Add account** if you need a compatible sign-in. OpenCode Dev shows **Add account** directly when no accounts are saved. Use **Codex browser (legacy)** (`chatgpt-browser`), not an OpenAI API key, device-code sign-in, or token-sharing sign-in.
 
-Keep the toolkit in the connected server's `opencode.json(c)`. Then, on the computer running Rune, install the native companion with:
+## Manual desktop fallback
+
+For remote-only setups without a local OpenCode server, or older Rune builds without package discovery, keep the toolkit configured on the connected server and run this on the desktop computer:
 
 ```sh
 npx opencode-codex-toolkit@latest install-rune
 ```
 
-The installer uses Node.js and puts the companion in `<Rune data>/plugins/opencode-codex-toolkit/`. For a Rune build or profile with a different data directory, append `--data-dir "/path/to/Rune data"`. The same command updates an existing Codex Usage install and leaves an identical install in place. After an update, fully quit and reopen Rune to load it.
+The installer uses Node.js and puts the companion in `<Rune data>/plugins/opencode-codex-toolkit/`. For a Rune build or profile with a different data directory, append `--data-dir "/path/to/Rune data"`. The same command updates an existing Codex Usage install and leaves an identical install in place. After an update, fully quit and reopen the app to load it.
 
 To build and install or update from a source checkout, run `npm ci` if dependencies aren't installed, then run `npm run update:rune` from the checkout. For a different Rune data directory, use `npm run update:rune -- --data-dir "/path/to/Rune data"`.
 
@@ -62,9 +63,7 @@ For manual installation, copy the contents of `rune/` into that same destination
 | macOS | `~/Library/Application Support/rune-opencode` |
 | Windows | `%APPDATA%\rune-opencode` |
 
-Launch Rune and approve **Codex Usage** when prompted. In a session, click the badge or run `/codex` to open the popover. [Sign-in changes](#manage-saved-accounts) apply to the connected server. File transfers also require Node.js on Rune’s PATH; the Linux save picker requires Zenity.
-
-Use a Rune build with plugin contract **1.15 or newer** (for example, [dev-557](https://github.com/anomalyco/opencode-rune/releases/tag/v0.0.0-dev-557)). For a one-launch development test, build the companion as above, then pass `--plugin-dir /absolute/path/to/opencode-codex-toolkit/rune` to the Rune executable. This skips the trust prompt, so only point it at trusted code.
+Reopen the desktop app and approve **Codex Usage**. Manual updates require running the installer again. Desktop file transfers require Node.js on the app’s PATH; the Linux save picker requires Zenity.
 
 ## Features
 
@@ -86,7 +85,7 @@ Rotation and `generate_image` run on the connected OpenCode server, where the se
 
 | Where | Actions for all accounts | Actions for one account |
 | --- | --- | --- |
-| Rune and Electron Desktop | Open **Codex Usage**, then click **⋯** beside the title. | Click **⋯** beside the account name. |
+| OpenCode Dev | Open **Codex Usage**, then click **⋯** beside the title. | Click **⋯** beside the account name. |
 | Terminal (TUI) | Open **`/codex`**, then choose **⋯ Actions** or press **Ctrl+G**. | Highlight an account and press **Enter** to open its details and actions. |
 
 The header menu has **Add account**, **Import accounts**, and **Export all**. An account’s actions include **Rename** and **Remove**, with **Switch to this account**, **Export account**, or **Reconnect** where applicable. **Rename** changes the saved label. **Remove** asks for confirmation before deleting the saved sign-in from the connected OpenCode server.
@@ -110,11 +109,11 @@ In the picker, click **⋯ Actions** or press **Ctrl+G** for **Add account**, **
 
 Chat, quota, reset credits, and images use the same OpenCode credential. An existing Codex browser sign-in needs no second login or linked profile. Older token-sharing and device-code credentials show **Reconnect** and are excluded from automatic rotation.
 
-Keep the server plugin and Rune companion on matching versions. Choose **Reconnect** and sign in to the intended workspace. If the verified email and workspace ID match the selected sign-in, the new credential replaces it and keeps its name. The toolkit remembers the last verified email and workspace ID so it can match expired sign-ins. If either differs or the match cannot be verified, the new account is saved separately. **Add account** updates a single verified match and preserves its saved name. Different workspaces stay separate. Existing duplicates are not merged automatically.
+For manual installations, keep the server plugin and desktop companion on matching versions. Choose **Reconnect** and sign in to the intended workspace. If the verified email and workspace ID match the selected sign-in, the new credential replaces it and keeps its name. The toolkit remembers the last verified email and workspace ID so it can match expired sign-ins. If either differs or the match cannot be verified, the new account is saved separately. **Add account** updates a single verified match and preserves its saved name. Different workspaces stay separate. Existing duplicates are not merged automatically.
 
 ## Token usage sidebar
 
-In Rune or Electron, open **Codex Usage → ↗**. The donut shows each account's share of the selected month's reported tokens. Stacked bars show daily totals; the account rows use a common scale. Hover a bar to compare the same day across accounts. Use the month arrows to browse available history.
+In OpenCode Dev, open **Codex Usage → ↗**. Hover a donut slice to see the account name, token count in millions (M), billions (B), or larger units, share of monthly usage, and estimated cost for the selected pricing model. Stacked bars show daily totals; the account rows use a common scale. Hover a bar to compare the same day across accounts. Use the month arrows to browse available history.
 
 The model dropdown under **Est. monthly cost** applies one pricing scenario to the whole month, every account and the peak day. Each desktop app remembers its selection. Changing it recalculates locally and does not switch the chat model. Hover over a daily bar for that day's estimate.
 
@@ -124,9 +123,11 @@ The sidebar reads Codex profile history at most once per saved browser sign-in p
 
 ## Read quota and switch accounts
 
-The Desktop badge shows the active sign-in and its shortest window with a known remaining percentage. During an OpenAI run the Desktop badge and terminal footer refresh **only the active account** when its cached reading expires, even with account details closed. They check once more on completion, failure, or interruption and stop polling when idle. Opening the popover or `/codex` fetches all accounts and credit details.
+The Desktop badge and terminal footer show the active sign-in and its shortest known quota window. During OpenAI runs, the plugin checks the active account every **60 seconds**, shortening to **30 seconds** at 25% remaining, **15 seconds** at 10%, and **5 seconds** at 1%. The most depleted window determines the interval. Inactive accounts, including healthy ones, are due every **15 minutes** during activity. An earlier expected reset brings the next check forward. Clients check once at the end of a run and stop polling when idle.
 
-Each sign-in reuses its reading for **60 seconds** below 75% used (or when usage is unknown), **30 seconds** at 75% used, **15 seconds** at 90%, and **5 seconds** at 99% or above. The most-used primary or secondary window sets the interval. Clients use the remaining cache lifetime, so starting a run does not restart the countdown. Concurrent refreshes share one request per sign-in. An unavailable window is not the same as a window at 0%.
+Open **Codex Usage** or run `/codex` to check all accounts and credit details. Desktop refreshes automatically and offers **Retry** if the request fails. Press **Ctrl+R** in the terminal picker to bypass the quota cache. Last checked shows the most recent successful reading; a failed provider check is marked unavailable. The token usage sidebar has a separate daily reporting schedule.
+
+The server shares readings across monitoring, warming, rotation and both displays within the same plugin instance. Simultaneous checks reuse one provider request per sign-in. Rotation rechecks stale candidates before ranking them. Update notifications tell connected clients to read the cache; they carry no account details.
 
 Choose **⋯ → Switch to this account** on a ready, inactive browser sign-in. This changes the active OpenAI credential across sessions on that server, not just in the current session.
 
@@ -152,13 +153,17 @@ On the Codex Responses endpoint, the plugin checks HTTP errors, the start of str
 
 Rotation skips accounts with a known exhausted window and cools down a capped account until the reported reset (or five minutes if no reset was supplied). It prefers accounts with at least 10% remaining in every window whose percentage is known, favoring the earliest reset of their most depleted window. Accounts with no known percentages rank ahead of those with known low headroom. If there is no eligible account, the error includes the earliest reported reset when one is known.
 
+If OpenAI restores quota early, a fresh Codex Usage reading clears the cooldown when the provider confirms included usage is allowed and all reported windows have capacity. Automatic cooldown checks run at most once every 15 minutes per blocked account during activity, or when its reset is due. Failed checks leave the cooldown in place. There is no background polling timer for recovery.
+
 If you switch accounts while a request is in flight, a late cap still puts the original account on cooldown. The plugin leaves your newer selection in place and passes through the original cap instead of requesting a retry.
 
 ## Synchronized 5-hour warming
 
 Codex’s 5-hour rate-limit window only begins counting down once an account sends a model request. To keep backup accounts from starting their timers hours later when rotation happens, the server plugin warms all ready `chatgpt-browser` sign-ins together in parallel on the first primary OpenAI request of each 5-hour cycle.
 
-Each non-active eligible account receives a minimal, stateless background request (`store: false`, `stream: true`) directly against the Codex Responses endpoint without blocking your message, changing the active OpenAI credential, or recording cooldowns if an account is capped. After warming, the plugin reads the reported 5-hour `primary_window` reset timestamps and aligns the shared `warm-cycle` timer to the latest 5-hour reset in the batch (falling back to 5 hours from the run, or 5 minutes if every attempt fails transiently). While that 5-hour cycle is active, rotating or sending further messages triggers no extra warming until the synchronized reset time passes.
+Each eligible backup account receives a minimal, stateless background request (`store: false`, `stream: true`) without blocking your message or changing your active sign-in. The shared cycle ends at the latest reported five-hour reset in the batch. When no reset is available, the plugin uses five hours, or five minutes if every attempt failed transiently.
+
+If a blocked account recovers mid-cycle, the next primary request warms it if it missed the current cycle. Already warmed accounts keep their existing schedule. The recovered account’s own five-hour window may end later; it does not extend the shared cycle.
 
 ## Generate or edit an image
 
@@ -181,8 +186,8 @@ Without `path`, the output is saved under `~/.local/share/opencode/disk-tmp/open
 
 | Symptom | What to check |
 | --- | --- |
-| No badge or `/codex` command | Check the package on the connected server. For Rune, also check that the native companion is installed and enabled in **Settings → Extensions → Plugins**. |
-| **No saved ChatGPT accounts** | In Rune and Electron Desktop, choose **Add account** or **Import accounts** directly in Codex Usage. In the TUI, open **⋯ Actions**. |
+| No badge or `/codex` command | Check the package on the connected server. Check for an outdated manual copy and enable **Codex Usage** in **Settings → Extensions → Plugins**. |
+| **No saved ChatGPT accounts** | In OpenCode Dev, choose **Add account** or **Import accounts** directly in Codex Usage. In the TUI, open **⋯ Actions**. |
 | **Codex limits unavailable** | Confirm the connected OpenCode server loads the plugin. If only one account fails verification, retry or reconnect that account. |
 | Browser callback cannot reach the server | In the sign-in dialog, expand **Signing in from another device?** and submit the redirect URL before the sign-in expires. |
 | Account shows **Reconnect** | Sign in with Codex browser (legacy). Other methods cannot supply all plugin features. A compatible sign-in can also show this action if usage verification fails. |
@@ -195,7 +200,7 @@ Without `path`, the output is saved under `~/.local/share/opencode/disk-tmp/open
 | Package export | File | Host |
 | --- | --- | --- |
 | `.` | `dist/index.js` (ESM) | OpenCode server: quota RPC, account rotation, synchronized 5-hour warming, image tool, and legacy profile cleanup. |
-| `./gui-experimental` | `dist/gui-experimental.cjs` (CommonJS) | OpenCode Desktop (Electron): session header, account controls, and native import/export dialogs. |
+| `./gui-experimental` | `rune/plugin.toml` | OpenCode Dev (native): session header, account controls, and native import/export dialogs. |
 | `./tui` | `dist/tui.js` (ESM) | OpenCode terminal: prompt footer, `/codex` picker, and keyboard account actions. |
 
 The toolkit runs inside OpenCode. Its only standalone command installs the Rune companion. The npm tarball includes the OpenCode bundles, the Rune companion and installer, and this README. For local builds, tests, and release checks, see the [developer README](https://github.com/lubshad/opencode-codex-toolkit/blob/main/docs/development/README.md).

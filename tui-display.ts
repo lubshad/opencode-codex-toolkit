@@ -56,7 +56,7 @@ export function accountDetails(account: QuotaAccount, now = Date.now()) {
   const { short, weekly, name } = windows(account)
   return {
     title, subtitle,
-    checked: account.observed ? `Last checked ${timestamp(account.observed, now, false)}` : undefined,
+    checked: account.observed ? `${account.stale ? "Stale · " : ""}Last checked ${timestamp(account.observed, now, false)}` : undefined,
     quota: ready ? [quotaRow(name, short, now), quotaRow("Weekly", weekly, now)] : [],
     credits: ready ? `Reset credits: ${account.resetCredits ?? "unavailable"}` : undefined,
     expiry: ready && account.creditExpiry ? `Next expires ${timestamp(account.creditExpiry, now, true)}` : undefined,

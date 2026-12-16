@@ -86,7 +86,7 @@ export async function readUsage(login: LegacyLogin, signal?: AbortSignal) {
 export async function readWorkspaceName(login: LegacyLogin): Promise<string | undefined> {
   const data = await api(login, accountsCheck)
   if (!Array.isArray(data?.accounts)) return
-  const account = data.accounts.find(entry => entry?.id === login.accountID)
+  const account = data.accounts.find((entry: { id?: string } | null) => entry?.id === login.accountID)
   return typeof account?.name === "string" ? account.name.trim() || undefined : undefined
 }
 

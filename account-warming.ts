@@ -55,13 +55,14 @@ async function runPool<T>(items: T[], limit: number, worker: (item: T) => Promis
 
 export async function setupAccountWarming(
   ctx: Plugin.Context,
-  readings: Pick<AccountReadings, "invalidate" | "read" | "rotation">,
+  readings: Pick<AccountReadings, "invalidate" | "read" | "rotation" | "recoveryCandidates" | "recordWarm">,
   options: AccountWarmingOptions = {},
 ) {
   const now = options.now ?? (() => Date.now())
   const concurrency = Math.max(1, options.concurrency ?? warmConcurrency)
   const shutdown = new AbortController()
-  let cycleUntil: number | undefined
+  let cycle: WarmCycleState | undefined
+  let noAccounts = false
   let inFlight: Promise<void> | undefined
 
   async function activeCodexAccount(address: string, headers: Headers, socket: boolean) {
@@ -80,9 +81,9 @@ export async function setupAccountWarming(
       if (id && !candidates.includes(id)) candidates.push(id)
     }
     if (isCodex) add(triggerModelID)
-    const listed = await ctx.model.list({ providerID: "openai" }).catch(() => undefined)
+    const listed = await ctx.model.list({ types: ["chat"] }).catch(() => undefined)
     const models = (listed?.data ?? []).filter(m =>
-      (!m.type || m.type === "chat") && isCodexModelId(m.id) && (m as { enabled?: boolean }).enabled !== false)
+      m.providerID === "openai" && (!m.type || m.type === "chat") && isCodexModelId(m.id) && (m as { enabled?: boolean }).enabled !== false)
     const sorted = [...models].sort((a, b) => {
       const lightA = a.id.includes("mini") || a.id.includes("spark") ? 0 : 1
       const lightB = b.id.includes("mini") || b.id.includes("spark") ? 0 : 1
@@ -95,14 +96,11 @@ export async function setupAccountWarming(
 
   async function runCycle(triggerModelID: string | undefined, address: string, headers: Headers, socket: boolean) {
     const startTime = now()
-    if (cycleUntil === undefined) {
-      const stored = await ctx.storage.get(cycleStorageKey).catch(() => undefined) as Partial<WarmCycleState> | undefined
-      if (typeof stored?.until === "number" && Number.isFinite(stored.until)) {
-        cycleUntil = stored.until
-      }
-    }
-    if (cycleUntil !== undefined && startTime < cycleUntil) return
-    if (shutdown.signal.aborted) return
+    const stored = await ctx.storage.get(cycleStorageKey).catch(() => undefined) as WarmCycleState | undefined
+    if (stored && Number.isFinite(stored.until) && Number.isFinite(stored.warmedAt)) cycle = stored
+    const midCycle = cycle && startTime < cycle.until ? cycle : undefined
+    const candidates = midCycle ? await readings.recoveryCandidates(midCycle.warmedAt, startTime) : undefined
+    if (shutdown.signal.aborted || candidates?.size === 0) return
 
     const [{ isCodex, activeID }, integration] = await Promise.all([
       activeCodexAccount(address, headers, socket),
@@ -110,85 +108,87 @@ export async function setupAccountWarming(
     ])
     if (!integration || shutdown.signal.aborted) return
 
-    const candidates = await modelCandidates(triggerModelID, isCodex)
-    if (!candidates.length || shutdown.signal.aborted) return
-
-    type Account = Extract<typeof integration.data.connections[number], { type: "credential" }>
-    const targets: { account: Account; login: NonNullable<ReturnType<typeof legacyLogin>> }[] = []
-    let hasActiveCodex = false
-
-    for (const account of integration.data.connections) {
-      if (account.type !== "credential" || account.method !== "oauth" || account.status) continue
-      if (account.id === activeID) {
-        hasActiveCodex = true
-        continue
-      }
-      const { cooldown } = await readings.rotation(account.id, startTime).catch(() => ({ cooldown: undefined }))
-      if (cooldown && cooldown.until > startTime) continue
-      const resolved = await ctx.integration.connection.resolve(account).catch(() => undefined)
-      const login = legacyLogin(resolved)
-      if (!login) continue
-      targets.push({ account, login })
-    }
-
-    if (!hasActiveCodex && targets.length === 0) {
-      cycleUntil = Infinity
-      return
-    }
-
+    const accounts = integration.data.connections.filter(account =>
+      account.type === "credential" && account.method === "oauth" && (!candidates || candidates.has(account.id)))
     const resets: number[] = []
     let warmedCount = 0
     let capCount = 0
+    let models: Promise<string[]> | undefined
+    const record = (id: string, result: Parameters<typeof readings.recordWarm>[2], reason?: string) =>
+      readings.recordWarm(id, now(), result, reason).catch(() => {})
 
-    await runPool(targets, concurrency, async ({ account, login }) => {
+    await runPool(accounts, concurrency, async account => {
+      if (shutdown.signal.aborted || account.type !== "credential") return
+      const id = account.id
+      if (account.status) return record(id, "skipped", "credential-unavailable")
+      if (id === activeID && !midCycle) {
+        resets.push(startTime + fiveHoursMs)
+        return record(id, "active", "primary-request")
+      }
+      const resolved = await ctx.integration.connection.resolve(account).catch(() => undefined)
+      const login = legacyLogin(resolved)
+      const state = await readings.rotation(id, startTime, async () => login, "warming").catch(() => undefined)
+      if (!state) return record(id, "skipped", "quota-unavailable")
+      if (state.cooldown || state.windows.some(window => window.remaining === 0)) {
+        capCount++
+        return record(id, "blocked", state.reason ?? (state.cooldown ? "cooldown" : "quota-exhausted"))
+      }
+      if (candidates?.get(id) === "check") return
+      if (id === activeID) return record(id, "active", "primary-request")
+      if (!login) return record(id, "skipped", resolved ? "unsupported-login" : "credential-unavailable")
       if (shutdown.signal.aborted) return
-      let warmed = false
-      for (const model of candidates) {
+      models ??= modelCandidates(triggerModelID, isCodex)
+      for (const model of await models) {
+        if (shutdown.signal.aborted) return
         try {
           await warmAccount(login, model, shutdown.signal)
-          warmed = true
-          break
         } catch (error) {
           if (shutdown.signal.aborted) return
-          if (error instanceof CodexWarmError && error.isCap) {
-            capCount++
-            return
+          if (error instanceof CodexWarmError) {
+            if (error.isCap) {
+              capCount++
+              return record(id, "capped", "provider-limit")
+            }
+            if (error.status === 400) continue
+            return record(id, "failed", `http-${error.status}`)
           }
-          if (error instanceof CodexWarmError && error.status === 400) continue
-          return
+          return record(id, "failed", "request-failed")
         }
+        if (shutdown.signal.aborted) return
+        warmedCount++
+        await record(id, "warmed")
+        readings.invalidate(id)
+        // A recovered account must not extend the original cycle. Its next
+        // normal dashboard refresh will pick up the new window.
+        if (midCycle) return
+        const usage = await readings.read(id, login, false).catch(() => undefined)
+        const shortWindow = usage?.windows
+          .filter(window => window.minutes < weeklyMinutes)
+          .sort((a, b) => a.minutes - b.minutes)[0]
+        const reset = shortWindow?.reset
+        if (typeof reset === "number" && reset > startTime + minCycleWindowMs && reset <= startTime + maxCycleWindowMs) {
+          resets.push(reset)
+        }
+        return
       }
-      if (!warmed || shutdown.signal.aborted) return
-      warmedCount++
-      readings.invalidate(account.id)
-      const usage = await readings.read(account.id, login, false).catch(() => undefined)
-      const shortWindow = usage?.windows
-        .filter(window => window.minutes < weeklyMinutes)
-        .sort((a, b) => a.minutes - b.minutes)[0]
-      const reset = shortWindow?.reset
-      if (typeof reset === "number" && reset > startTime + minCycleWindowMs && reset <= startTime + maxCycleWindowMs) {
-        resets.push(reset)
-      }
+      await record(id, "failed", "unsupported-model")
     })
 
-    if (shutdown.signal.aborted) return
-
-    if (hasActiveCodex) resets.push(startTime + fiveHoursMs)
+    if (shutdown.signal.aborted || midCycle) return
+    if (!accounts.length) {
+      noAccounts = true
+      return
+    }
     const until = resets.length > 0
       ? Math.max(...resets)
-      : (warmedCount > 0 || capCount > 0)
-          ? startTime + fiveHoursMs
-          : startTime + transientBackoffMs
-
-    cycleUntil = until
-    await ctx.storage.set(cycleStorageKey, { until, warmedAt: startTime } satisfies WarmCycleState).catch(() => {})
+      : warmedCount > 0 || capCount > 0 ? startTime + fiveHoursMs : startTime + transientBackoffMs
+    cycle = { until, warmedAt: startTime }
+    await ctx.storage.set(cycleStorageKey, cycle).catch(() => {})
   }
 
   function trigger(modelID: string | undefined, address: string, headers: Headers, socket: boolean) {
     if (shutdown.signal.aborted) return
-    const currentTime = now()
-    if (cycleUntil !== undefined && currentTime < cycleUntil) return
-    if (inFlight) return
+    if (noAccounts || inFlight) return
     const task = runCycle(modelID, address, headers, socket)
       .catch(() => {})
       .finally(() => {
@@ -209,8 +209,8 @@ export async function setupAccountWarming(
 
   void (async () => {
     for await (const event of ctx.event.subscribe({ types: ["credential.updated"], signal: shutdown.signal })) {
-      if (event.data.integrationID === "openai" && cycleUntil === Infinity) {
-        cycleUntil = undefined
+      if (event.data.integrationID === "openai") {
+        noAccounts = false
       }
     }
   })().catch(() => {})

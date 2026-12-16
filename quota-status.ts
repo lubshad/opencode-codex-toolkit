@@ -55,7 +55,8 @@ export async function setupQuotaStatus(ctx: Plugin.Context, readings = accountRe
     return ""
   }
 
-  async function accounts(activeOnly = false, includeCreditExpiry = false, expiry?: Map<string, number>) {
+  async function accounts(activeOnly = false, includeCreditExpiry = false, expiry?: Map<string, number>,
+    mode: "menu" | "manual" | "background" | "cached" = "menu") {
     const [integration, active] = await Promise.all([ctx.integration.get({ integrationID: "openai" }), ctx.integration.connection.active("openai")])
     const activeID = active?.type === "credential" ? active.id : undefined
     const available = integration.data.connections.flatMap(account =>
@@ -78,21 +79,25 @@ export async function setupQuotaStatus(ctx: Plugin.Context, readings = accountRe
       }
       try {
         const { identity, accountID, email, plan, windows, resetCredits, observed, creditExpiry } =
-          await readings.read(account.id, login, includeCreditExpiry)
+          await readings.read(account.id, login, includeCreditExpiry && mode !== "cached",
+            mode === "manual" || mode === "cached" ? mode : mode === "background" && !row.active ? "inactive" : "active")
         try {
           const key = `identity/${account.id}`
           if (await ctx.storage.get(key) !== identity) await ctx.storage.set(key, identity)
         } catch { /* Storage failure must not hide a live quota reading. */ }
         const workspaceName = plan === "team" || plan === "business"
-          ? await readings.workspaceName(account.id, { ...login, accountID }) : undefined
+          ? await readings.workspaceName(account.id, { ...login, accountID }, mode === "cached") : undefined
         const summary = [email, workspaceName ?? plan].filter(Boolean).join(" · ")
         const description = `${summary} · ${accountID}`
         return { ...row, identity, description, summary, email, ...(plan ? { plan } : {}),
           ...(workspaceName ? { workspaceName } : {}),
-          windows, resetCredits, creditExpiry, observed, state: "ready" }
+          windows, resetCredits, creditExpiry, observed, state: "ready",
+          ...(mode === "cached" && readings.due(account.id, row.active) ? { stale: true } : {}) }
       } catch {
+        const observed = readings.lastChecked(account.id)
         return { ...row, identity: await remembered(account.id, emailHint, workspaceHint),
-          state: "unavailable", description: "Could not verify usage. Retry or reconnect." }
+          ...(observed == null ? {} : { observed }), state: "unavailable",
+          description: mode === "cached" && observed == null ? "No recent quota reading. Refresh to check." : "Quota refresh failed. Retry or reconnect." }
       }
     }))
     for (const old of rows) {
@@ -120,15 +125,18 @@ export async function setupQuotaStatus(ctx: Plugin.Context, readings = accountRe
     return JSON.stringify(entries, null, 2) + "\n"
   }
 
-  await ctx.rpc.register(quotaRpc, {
+  const registration = await ctx.rpc.register(quotaRpc, {
     history: () => tokenHistory(ctx, readings.history),
     accounts: () => accounts(),
     status: async input => {
-      const { activeOnly, includeCreditExpiry } = input as { activeOnly?: boolean; includeCreditExpiry?: boolean }
-      const rows = await accounts(activeOnly, includeCreditExpiry)
-      const active = rows.find(row => row.active && row.state === "ready")
-      // Send a duration, not a timestamp: remote client clocks can differ.
-      const refreshAfterMs = readings.refreshAfterMs(active?.id)
+      const { activeOnly, includeCreditExpiry, manual, background, cached } = input as {
+        activeOnly?: boolean; includeCreditExpiry?: boolean; manual?: boolean; background?: boolean; cached?: boolean
+      }
+      const rows = await accounts(activeOnly, includeCreditExpiry, undefined,
+        manual ? "manual" : cached ? "cached" : background ? "background" : "menu")
+      // Return a duration so remote clients never need a synchronized clock.
+      const refreshAfterMs = Math.min(60_000, ...rows.map(row =>
+        readings.refreshAfterMs(row.id, row.active ? "active" : "inactive")))
       return { codexAvailable: true, accounts: rows, refreshAfterMs }
     },
     matchSignIn: async input => {
@@ -164,4 +172,18 @@ export async function setupQuotaStatus(ctx: Plugin.Context, readings = accountRe
       return { bundle }
     },
   })
+
+  // Combine replies from a batch into a single location-scoped invalidation.
+  let notice: ReturnType<typeof setTimeout> | undefined
+  readings.onChange(() => {
+    if (notice || !registration?.events) return
+    notice = setTimeout(() => {
+      notice = undefined
+      void registration.events.emit("updated", {}).catch(() => {})
+    }, 250)
+  })
+  return () => {
+    readings.onChange(() => {})
+    if (notice) clearTimeout(notice)
+  }
 }
