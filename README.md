@@ -34,36 +34,26 @@ Use OpenCode V2 with the [server and Desktop plugin APIs](https://opencode.ai/do
 }
 ```
 
-OpenCode resolves the package from npm. OpenCode Dev discovers the native UI through its local server. Approve **Codex Usage** when prompted. The plugin uses `server-write` for quota and usage requests and account changes, and `process` for the local Node.js account backup helper.
+OpenCode resolves the package from npm. OpenCode Dev discovers the native UI through its local server. This requires a desktop build with package discovery and a local server that loads the toolkit. Approve **Codex Usage** when prompted. The plugin uses `server-write` for quota and usage requests and account changes, and `process` for the local Node.js account backup helper.
 
 - **OpenCode Dev:** Click **Codex Usage** in the session header or run **`/codex`**. Click **↗** in the popover to open the usage sidebar.
 - **Terminal (TUI):** Run `opencode`, then type **`/codex`**. Use **↑/↓** to select an account and **Enter** to view quota bars, reset times, and account actions.
 
-**Upgrading from a manual Rune install?** A manual copy takes priority over the package. Move `<Rune data>/plugins/opencode-codex-toolkit/` outside the plugins directory, then reopen OpenCode Dev. Keep the backup until you see the badge. For the older Electron client, pin `opencode-codex-toolkit@0.7.5`; version 0.8.0 replaces the Electron UI.
-
 Open **⋯ → Add account** if you need a compatible sign-in. OpenCode Dev shows **Add account** directly when no accounts are saved. Use **Codex browser (legacy)** (`chatgpt-browser`), not an OpenAI API key, device-code sign-in, or token-sharing sign-in.
 
-## Manual desktop fallback
+From a source checkout, run `npm ci` once, then `npm run update:all` to build all components. For desktop-only changes, run `npm run update:desktop`. OpenCode Dev discovers the desktop plugin through the local server when it loads this checkout.
 
-For remote-only setups without a local OpenCode server, or older Rune builds without package discovery, keep the toolkit configured on the connected server and run this on the desktop computer:
+Desktop file transfers require Node.js on the app’s PATH; the Linux save picker requires Zenity.
 
-```sh
-npx opencode-codex-toolkit@latest install-rune
-```
+### Upgrading from a manual Rune install
 
-The installer uses Node.js and puts the companion in `<Rune data>/plugins/opencode-codex-toolkit/`. For a Rune build or profile with a different data directory, append `--data-dir "/path/to/Rune data"`. The same command updates an existing Codex Usage install and leaves an identical install in place. After an update, fully quit and reopen the app to load it.
+A manual copy takes priority over the package. Move `<desktop data>/plugins/opencode-codex-toolkit/` outside the plugins directory, then reopen OpenCode Dev. Keep the backup until you see the badge. For the older Electron client, pin `opencode-codex-toolkit@0.7.5`; version 0.8.0 replaces the Electron UI.
 
-To build and install or update from a source checkout, run `npm ci` if dependencies aren't installed, then run `npm run update:rune` from the checkout. For a different Rune data directory, use `npm run update:rune -- --data-dir "/path/to/Rune data"`.
-
-For manual installation, copy the contents of `rune/` into that same destination, with `plugin.toml` and `init.js` directly inside it. If you’re using a source checkout, run `npm ci` and `npm run build:rune` first.
-
-| OS | Default Rune data directory |
+| OS | Default desktop data directory |
 | --- | --- |
 | Linux | `${XDG_DATA_HOME:-$HOME/.local/share}/rune-opencode` |
 | macOS | `~/Library/Application Support/rune-opencode` |
 | Windows | `%APPDATA%\rune-opencode` |
-
-Reopen the desktop app and approve **Codex Usage**. Manual updates require running the installer again. Desktop file transfers require Node.js on the app’s PATH; the Linux save picker requires Zenity.
 
 ## Features
 
@@ -109,7 +99,7 @@ In the picker, click **⋯ Actions** or press **Ctrl+G** for **Add account**, **
 
 Chat, quota, reset credits, and images use the same OpenCode credential. An existing Codex browser sign-in needs no second login or linked profile. Older token-sharing and device-code credentials show **Reconnect** and are excluded from automatic rotation.
 
-For manual installations, keep the server plugin and desktop companion on matching versions. Choose **Reconnect** and sign in to the intended workspace. If the verified email and workspace ID match the selected sign-in, the new credential replaces it and keeps its name. The toolkit remembers the last verified email and workspace ID so it can match expired sign-ins. If either differs or the match cannot be verified, the new account is saved separately. **Add account** updates a single verified match and preserves its saved name. Different workspaces stay separate. Existing duplicates are not merged automatically.
+Choose **Reconnect** and sign in to the intended workspace. If the verified email and workspace ID match the selected sign-in, the new credential replaces it and keeps its name. The toolkit remembers the last verified email and workspace ID so it can match expired sign-ins. If either differs or the match cannot be verified, the new account is saved separately. **Add account** updates a single verified match and preserves its saved name. Different workspaces stay separate. Existing duplicates are not merged automatically.
 
 ## Token usage sidebar
 
@@ -203,4 +193,4 @@ Without `path`, the output is saved under `~/.local/share/opencode/disk-tmp/open
 | `./gui-experimental` | `rune/plugin.toml` | OpenCode Dev (native): session header, account controls, and native import/export dialogs. |
 | `./tui` | `dist/tui.js` (ESM) | OpenCode terminal: prompt footer, `/codex` picker, and keyboard account actions. |
 
-The toolkit runs inside OpenCode. Its only standalone command installs the Rune companion. The npm tarball includes the OpenCode bundles, the Rune companion and installer, and this README. For local builds, tests, and release checks, see the [developer README](https://github.com/lubshad/opencode-codex-toolkit/blob/main/docs/development/README.md).
+The toolkit runs inside OpenCode. The npm package includes the server, terminal, and desktop plugins and this README. For local builds, tests, and release checks, see the [developer README](https://github.com/lubshad/opencode-codex-toolkit/blob/main/docs/development/README.md).

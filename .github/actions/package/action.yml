@@ -22,7 +22,7 @@ runs:
         }
         JS
         npm ci
-        npm run build:rune
+        npm run build:desktop
         bun --conditions=browser test
         npm pack
         tar -tzf ./*.tgz > "$RUNNER_TEMP/package-files"
