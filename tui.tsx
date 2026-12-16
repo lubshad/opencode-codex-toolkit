@@ -107,8 +107,9 @@ export default Plugin.define({
     const [loadError, setLoadError] = createSignal(false)
     let busy = false
 
-    const quotas = quotaRefresh(({ activeOnly, includeCreditExpiry }) =>
-      ctx.client.rpc(quotaRpc).status({ activeOnly, includeCreditExpiry },
+    const rpc = ctx.client.rpc(quotaRpc)
+    const quotas = quotaRefresh(options =>
+      rpc.status(options,
         { signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]) }) as Promise<QuotaStatus>,
     snapshot => {
       setActive(snapshot.active)
@@ -117,7 +118,11 @@ export default Plugin.define({
       runs.observed(snapshot.refreshAfterMs)
     })
     const refresh = async (force = false) => { await quotas.refreshBadge(force).catch(() => {}) }
-    const runs = watchQuotaRuns(ctx.data, () => refresh())
+    const runs = watchQuotaRuns(ctx.data, async () => { await quotas.refreshActivity() })
+    const stopUpdates = rpc.events.on("updated", event => {
+      if (ctx.location && event.location.directory !== ctx.location.directory) return
+      void quotas.changed(!busy)
+    })
     const stopFooter = ctx.ui.slot({ append: "prompt.footer.status",
       render: () => <text fg={ctx.theme.text.base}>{badge(active())}</text> })
     const stopSwitch = ctx.data.on("credential.switched", e => { if (e.data.integrationID === "openai") void refresh(true) })
@@ -129,8 +134,8 @@ export default Plugin.define({
       let current: string | undefined
       let filter = ""
       try {
-        const refreshMenu = () => { void quotas.refreshMenu() }
-        refreshMenu()
+        const refreshMenu = () => { void quotas.refreshManual() }
+        void quotas.refreshMenu()
         while (!signal.aborted) {
           const choice = await pickAccount(ctx, accounts, loadError, refreshMenu, current, filter)
           if (!choice || signal.aborted) break
@@ -178,7 +183,7 @@ export default Plugin.define({
       lifetime.abort()
       quotas.dispose()
       if (busy) dialog.clear()
-      stopFooter(); stopSwitch(); runs.dispose()
+      stopFooter(); stopSwitch(); stopUpdates(); runs.dispose()
     }
   },
 })

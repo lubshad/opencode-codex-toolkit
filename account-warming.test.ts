@@ -34,11 +34,15 @@ async function createHarness(options: {
     ...(item.status ? { status: item.status } : {}),
   }))
   const methodMap = new Map(options.accounts.map(item => [item.id, item.methodID ?? "chatgpt-browser"]))
-  const reads = accountReadings({
-    get: async key => storage.get(key),
-    set: async (key, value) => { storage.set(key, value) },
-    remove: async key => { storage.delete(key) },
-  } as unknown as Plugin.Context["storage"])
+  const store = {
+    scan: async ({ prefix }: { prefix: string }) => ({
+      entries: [...storage].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value })),
+    }),
+    get: async (key: string) => storage.get(key),
+    set: async (key: string, value: unknown) => { storage.set(key, value) },
+    remove: async (key: string) => { storage.delete(key) },
+  }
+  const reads = accountReadings(store as Plugin.Context["storage"], options.now)
   let activeID = options.activeID
   let activateCalls = 0
   let recordCapCalls = 0
@@ -49,11 +53,7 @@ async function createHarness(options: {
     session: {
       hook: (name: string, callback: unknown) => Object.assign(hooks, { [name]: callback }),
     },
-    storage: {
-      get: async (key: string) => storage.get(key),
-      set: async (key: string, value: unknown) => { storage.set(key, value) },
-      remove: async (key: string) => { storage.delete(key) },
-    },
+    storage: store,
     integration: {
       get: async () => ({ data: { connections: accounts } }),
       connection: {
@@ -70,7 +70,8 @@ async function createHarness(options: {
       activate: async () => { activateCalls++ },
     },
     model: {
-      list: async () => ({ data: options.models ?? [{ id: "gpt-5.4", type: "chat" }, { id: "gpt-5.1-codex-mini", type: "chat" }] }),
+      list: async () => ({ data: (options.models ?? [{ id: "gpt-5.4" }, { id: "gpt-5.1-codex-mini" }])
+        .map(model => ({ providerID: "openai", ...model })) }),
     },
     event: {
       subscribe: ({ signal }: { signal?: AbortSignal } = {}) => ({
@@ -93,9 +94,7 @@ async function createHarness(options: {
   } as unknown as Plugin.Context
 
   const wrappedReadings = {
-    invalidate: reads.invalidate,
-    read: reads.read,
-    rotation: reads.rotation,
+    ...reads,
     recordCap: async (id: string, ts: number, reset?: number) => {
       recordCapCalls++
       return reads.recordCap(id, ts, reset)
@@ -346,5 +345,138 @@ test("rechecks when an account is added after starting with zero eligible accoun
 
   await h.sendHttp("primary", false)
   assert.deepEqual(warmed, ["Bearer token-added"])
+  h.stop()
+})
+
+const interval = 15 * 60_000
+function providerQuota(id: string, allowed: boolean, reset: number) {
+  return Response.json({
+    email: `${id}@example.org`, account_id: `ws-${id}`,
+    rate_limit: {
+      allowed, limit_reached: !allowed,
+      primary_window: { limit_window_seconds: 18_000, used_percent: 0, reset_at: reset / 1000 },
+      secondary_window: { limit_window_seconds: 604_800, used_percent: allowed ? 0 : 100, reset_at: reset / 1000 },
+    },
+  })
+}
+
+test("a persisted mid-cycle block backs off across restarts, then warms only the recovered account", async ({ mock }) => {
+  let now = 1_800_000_000_000
+  mock.method(Date, "now", () => now)
+  const cycle = { warmedAt: now - 60_000, until: now + 5 * 3600_000 }
+  const storage = new Map<string, unknown>([
+    ["warm-cycle", cycle], ["quota/b", { until: now + 86400_000, known: true }],
+  ])
+  const calls: string[] = []
+  const newReset = now + 2 * 86400_000
+  mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    const auth = new Headers(init.headers).get("authorization")
+    calls.push(`${url.split("/").pop()} ${auth}`)
+    if (url.endsWith("/responses")) return sseCompleted()
+    if (calls.length === 1) throw Error("offline")
+    return providerQuota("b", calls.length > 2, newReset)
+  })
+  const options = { accounts: [{ id: "a" }, { id: "b" }, { id: "c" }], activeID: "a", now: () => now, storage }
+  const first = await createHarness(options)
+  await first.sendHttp("title")
+  assert.deepEqual(calls, [])
+  await first.sendHttp()
+  assert.deepEqual(calls, ["usage Bearer token-b"])
+  assert.deepEqual(storage.get("warm/b"), { at: now, result: "blocked", reason: "quota-unavailable" })
+  assert.equal((storage.get("quota/b") as any).until, cycle.warmedAt + 60_000 + 86400_000)
+  first.stop()
+  const h = await createHarness(options)
+  now += interval - 1
+  await h.sendWs()
+  assert.equal(calls.length, 1)
+  now++
+  await h.sendHttp()
+  assert.equal((storage.get("quota/b") as any).until, newReset)
+  now += interval
+  await Promise.all([h.sendWs(), h.sendHttp()])
+  await h.sendWs()
+  assert.deepEqual(calls, [...Array(3).fill("usage Bearer token-b"), "responses Bearer token-b"])
+  assert.equal(storage.has("quota/b"), false)
+  assert.deepEqual(storage.get("warm-cycle"), cycle)
+  assert.equal((storage.get("warm/b") as any).result, "warmed")
+  assert.equal((storage.get("warm/b") as any).lastWarmedAt, now)
+  h.stop()
+  const next = await createHarness(options)
+  await next.sendHttp()
+  assert.equal(calls.length, 4)
+  next.stop()
+})
+
+test("a fresh menu reading clears the cooldown and survives restart without an extra quota request", async ({ mock }) => {
+  let now = 1_800_000_000_000
+  mock.method(Date, "now", () => now)
+  const storage = new Map<string, unknown>([["warm-cycle", { warmedAt: now - 1000, until: now + 3600_000 }]])
+  const options = { accounts: [{ id: "a" }, { id: "b" }], activeID: "a", now: () => now, storage }
+  const h = await createHarness(options)
+  let checks = 0, warms = 0
+  mock.method(globalThis, "fetch", async (url: string) => {
+    if (url.endsWith("/responses")) { warms++; return sseCompleted() }
+    checks++
+    return providerQuota("b", true, now + 3600_000)
+  })
+  const login = { accountID: "ws-b", access: "token-b" }
+  await h.reads.read("b", login, false)
+  await h.reads.recordCap("b", now, now + 86400_000)
+  await h.sendHttp()
+  assert.equal(checks, 1)
+  assert.equal(warms, 0)
+  now += 1000
+  await h.reads.read("b", login, false)
+  assert.equal(checks, 2, "pre-cap cache must be invalidated")
+  assert.equal(storage.has("quota/b"), false)
+  h.stop()
+  const restarted = await createHarness(options)
+  await restarted.sendHttp()
+  assert.equal(warms, 1)
+  assert.equal(checks, 2)
+  restarted.stop()
+})
+
+test("rechecking a previously warmed account restores rotation without a second warm", async ({ mock }) => {
+  let now = 1_800_000_000_000
+  mock.method(Date, "now", () => now)
+  const requests: string[] = []
+  mock.method(globalThis, "fetch", async (url: string) => {
+    requests.push(url.split("/").pop()!)
+    return url.endsWith("/responses") ? sseCompleted() : providerQuota("b", true, now + 5 * 3600_000)
+  })
+  const h = await createHarness({ accounts: [{ id: "a" }, { id: "b" }], activeID: "a", now: () => now })
+  await h.sendHttp()
+  const cycle = h.storage.get("warm-cycle")
+  await h.reads.recordCap("b", now, now + 86400_000)
+  now += interval
+  await h.sendWs()
+  await h.sendHttp()
+  assert.deepEqual(requests, ["responses", "usage", "usage"])
+  assert.equal(h.storage.has("quota/b"), false)
+  assert.deepEqual(h.storage.get("warm-cycle"), cycle)
+  h.stop()
+})
+
+test("an exhausted weekly window stays blocked and redemption queues only that account", async ({ mock }) => {
+  let now = 1_800_000_000_000
+  mock.method(Date, "now", () => now)
+  const storage = new Map<string, unknown>([["warm-cycle", { warmedAt: now - 1000, until: now + 3600_000 }]])
+  const requests: string[] = []
+  mock.method(globalThis, "fetch", async (url: string) => {
+    requests.push(url.split("/").pop()!)
+    return url.endsWith("/responses") ? sseCompleted() : providerQuota("b", false, now + 86400_000)
+  })
+  const h = await createHarness({ storage, accounts: [{ id: "a" }, { id: "b" }], activeID: "a", now: () => now })
+  await h.reads.read("b", { accountID: "ws-b", access: "token-b" }, false)
+  await h.sendHttp()
+  now += interval
+  await h.sendHttp()
+  assert.deepEqual(requests, ["usage", "usage"])
+  assert.equal((storage.get("warm/b") as any).result, "blocked")
+  await h.reads.redeem("b", async () => "reset")
+  await h.sendWs()
+  await h.sendHttp()
+  assert.deepEqual(requests, ["usage", "usage", "responses"])
   h.stop()
 })

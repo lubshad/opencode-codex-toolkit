@@ -14,6 +14,7 @@ async function setup(quota?: Record<string, ResetWindow[]>, methods: Record<stri
   const reads = accountReadings({
     get: async key => storage.get(key),
     set: async (key, value) => { storage.set(key, value) },
+    remove: async key => { storage.delete(key) },
   } as Plugin.Context["storage"])
   const hooks = {} as { [K in keyof SessionHooks]: (event: SessionHooks[K]) => Promise<void> }
   await setupAccountRotation({
@@ -40,9 +41,9 @@ async function setup(quota?: Record<string, ResetWindow[]>, methods: Record<stri
     },
   } as unknown as Plugin.Context, {
     recordCap: reads.recordCap,
-    async rotation(id, now) {
-      const reading = await reads.rotation(id, now)
-      return reading.cooldown ? reading : { windows: quota?.[id] ?? [] }
+    async rotation(id, now, resolve) {
+      const reading = await reads.rotation(id, now, storage.has(`quota/${id}`) ? resolve : undefined)
+      return reading.cooldown || reading.windows.length ? reading : { windows: quota?.[id] ?? [] }
     },
   })
 
@@ -160,7 +161,7 @@ test("both in-flight WebSocket requests retry when one rotates the capped accoun
   const { request: original, ...scope } = await request()
   const url = original.url.replace("https:", "wss:")
   const headers = Object.fromEntries(original.headers)
-  const other = { ...scope, sessionID: "other-session" }
+  const other = { ...scope, sessionID: "other-session" as typeof scope.sessionID }
   await hooks["experimental.ws.handshake"]({ ...scope, url, headers })
   await hooks["experimental.ws.handshake"]({ ...other, url, headers })
 
@@ -275,4 +276,35 @@ test("delivers the first output without waiting for completion or replaying a la
   source.close()
   assert.equal(new TextDecoder().decode((await reader.read()).value), cap)
   assert.equal(storage.size, 0)
+})
+
+test("rotation respects a provider denial and selects an early recovery on the next due check", async ({ mock }) => {
+  const { storage, fail, request } = await setup()
+  let now = 1_800_000_000_000
+  mock.method(Date, "now", () => now)
+  const until = now + 86400_000
+  storage.set("quota/second", { known: true, until })
+  const cap = () => Response.json({ error: { code: "usage_limit_reached", resets_in_seconds: 3600 } }, { status: 429 })
+  let checks = 0
+  mock.method(globalThis, "fetch", async () => {
+    checks++
+    return Response.json({
+      account_id: "ws-second", email: "second@example.org",
+      rate_limit: {
+        allowed: checks > 1, limit_reached: checks === 1,
+        primary_window: { limit_window_seconds: 18000, used_percent: 0 },
+        secondary_window: { limit_window_seconds: 604800, used_percent: 0 },
+      },
+    })
+  })
+  assert.equal((await fail(cap())).status, 400, "positive windows alone cannot override a provider denial")
+  assert.equal(storage.get("quota/second").until, until)
+  now += 15 * 60_000 - 1
+  assert.equal((await fail(cap())).status, 400)
+  assert.equal(checks, 1)
+  now++
+  assert.equal((await fail(cap())).status, 503)
+  assert.equal(checks, 2)
+  assert.equal(storage.has("quota/second"), false)
+  assert.equal((await request()).request.headers.get("authorization"), "Bearer second")
 })

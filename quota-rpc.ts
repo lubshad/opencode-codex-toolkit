@@ -20,6 +20,7 @@ export type QuotaAccount = {
   resetCredits: number | null
   creditExpiry?: number | null
   observed?: number
+  stale?: boolean
 }
 
 export type ReconnectRequest = { id: string; identity: string; attemptLabel: string }
@@ -56,6 +57,7 @@ const quotaAccounts = {
       active: { type: "boolean" },
       replacementID: { type: "string" },
       observed: { type: "integer" },
+      stale: { type: "boolean" },
       resetCredits: { anyOf: [{ type: "integer", minimum: 0 }, { type: "null" }] },
       creditExpiry: { anyOf: [{ type: "integer" }, { type: "null" }] },
       windows: {
@@ -103,7 +105,8 @@ export const quotaRpc = Rpc.define({
     status: {
       input: {
         type: "object", additionalProperties: false,
-        properties: { activeOnly: { type: "boolean" }, includeCreditExpiry: { type: "boolean" } },
+        properties: { activeOnly: { type: "boolean" }, includeCreditExpiry: { type: "boolean" },
+          manual: { type: "boolean" }, background: { type: "boolean" }, cached: { type: "boolean" } },
       },
       output: {
         type: "object", required: ["codexAvailable", "accounts"], additionalProperties: false,
@@ -163,5 +166,5 @@ export const quotaRpc = Rpc.define({
       },
     },
   },
-  events: {},
+  events: { updated: { schema: { type: "object", additionalProperties: false } } },
 })

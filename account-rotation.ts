@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 import type { ResetWindow } from "./quota-rpc"
 import type { AccountReadings } from "./account-readings"
-import { legacyMethod, parseJson, usageCap } from "./legacy-codex.ts"
+import { legacyLogin, legacyMethod, parseJson, usageCap } from "./legacy-codex.ts"
 
 const provider = { providerID: "openai" }
 const startupFrames = new Set(["response.created", "response.in_progress", "response.metadata"])
@@ -77,15 +77,18 @@ export async function setupAccountRotation(
     let earliest = Infinity
     type Account = Extract<typeof result.data.connections[number], { type: "credential" }>
     const candidates: { account: Account; priority: ReturnType<typeof quotaPriority> }[] = []
-    for (const account of result.data.connections) {
-      if (account.type !== "credential" || account.method !== "oauth" || account.status) continue
-      if (account.id === id) {
-        const { cooldown } = await readings.rotation(id, now)
-        if (cooldown?.known) earliest = Math.min(earliest, cooldown.until)
-        continue
-      }
-      if (selected !== id && account.id !== selected) continue
-      const { cooldown, windows } = await readings.rotation(account.id, now)
+    // Check independent candidates concurrently. Rank in connection order so
+    // response latency never breaks ties between equally eligible accounts.
+    const checks = await Promise.all(result.data.connections.map(async account => {
+      if (account.type !== "credential" || account.method !== "oauth" || account.status) return
+      if (account.id !== id && selected !== id && account.id !== selected) return
+      const state = await readings.rotation(account.id, now, account.id === id ? undefined :
+        async () => legacyLogin(await ctx.integration.connection.resolve(account))).catch(() => undefined)
+      return state && { account, state }
+    }))
+    for (const check of checks) {
+      if (!check) continue
+      const { account, state: { cooldown, windows, unavailable } } = check
       if (cooldown) {
         if (cooldown.known) earliest = Math.min(earliest, cooldown.until)
         continue
@@ -96,7 +99,7 @@ export async function setupAccountRotation(
         earliest = Math.min(earliest, reset)
         continue
       }
-      candidates.push({ account, priority: quotaPriority(windows) })
+      if (account.id !== id && !unavailable) candidates.push({ account, priority: quotaPriority(windows) })
     }
     candidates.sort(({ priority: a }, { priority: b }) =>
       a.tier - b.tier || a.reset - b.reset || b.remaining - a.remaining)

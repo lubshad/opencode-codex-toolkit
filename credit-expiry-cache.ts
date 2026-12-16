@@ -18,7 +18,7 @@ export function creditExpiryCache(storage: Plugin.Context["storage"]) {
       const key = `credit-expiry/${id}`
       const saved = await storage.get(key)
       const now = Date.now()
-      if (count > 0 && saved && typeof saved === "object" && !Array.isArray(saved) && saved.identity === identity &&
+      if (count > 0 && saved && typeof saved === "object" && "identity" in saved && saved.identity === identity &&
         Array.isArray(saved.credits) && saved.credits.length === count) {
         let next: number | null = null
         const valid = saved.credits.every(c => {

@@ -64,7 +64,10 @@ test("month totals align sparse dates, count reported zeros and navigate across 
 test("all analytics labels use millions or billions, including peak day and hover", () => {
   assert.equal(formatTokens(0), "0.0M")
   assert.equal(formatTokens(250_000), "0.25M")
+  assert.equal(formatTokens(597_652_979), "597.7M")
   assert.equal(formatTokens(1_415_000_000), "1.4B")
+  assert.equal(formatTokens(1_200_000_000_000), "1.2T")
+  assert.equal(formatTokens(2_500_000_000_000_000), "2.5Q")
   const view = monthView({ today: "2026-12-15", refreshAfterMs: 1000, accounts: [
     { id: "a", label: "Test", stale: false, days: [{ date: "2026-12-12", tokens: 456904481 }] },
   ] })

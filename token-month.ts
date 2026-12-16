@@ -4,6 +4,8 @@ const palette = ["#158458", "#497ad0", "#9561bb", "#cd7629", "#1596a4", "#cb5274
 const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
 
 export function formatTokens(n: number) {
+  if (n >= 1e15) return (n / 1e15).toFixed(1) + "Q"
+  if (n >= 1e12) return (n / 1e12).toFixed(1) + "T"
   if (n >= 1e9) return (n / 1e9).toFixed(1) + "B"
   if (n > 0 && n < 1000) return "<0.001M"
   const digits = n >= 1e6 || n === 0 ? 1 : n >= 100_000 ? 2 : 3

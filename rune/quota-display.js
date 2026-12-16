@@ -22,8 +22,10 @@ function quotaWindows(account) {
 function quotaBadge(account, compact = false) {
   if (!account) return "Codex Usage"
   const label = compact ? "Codex" : `Codex · ${account.label}`
+  if (account.state === "unavailable") return `${label} · Unavailable`
   const window = account.windows.filter(window => remaining(window) !== null).sort((a, b) => a.minutes - b.minutes)[0]
-  return window ? `${label} · ${windowDuration(window.minutes)} ${remaining(window)}%` : label
+  const badge = window ? `${label} · ${windowDuration(window.minutes)} ${remaining(window)}%` : label
+  return account.stale ? `${badge} · Stale` : badge
 }
 
 function resetTime(reset, now) {

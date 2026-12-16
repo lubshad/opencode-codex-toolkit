@@ -117,7 +117,7 @@ try {
     const dataDirectory = values["data-dir"]
     if (dataDirectory === "") throw new Error("--data-dir must be a path.")
     installRune(dataDirectory ? resolve(dataDirectory) : defaultDataDirectory())
-    console.log("Open or restart Rune and approve Codex Usage if prompted.")
+    console.log("Open or restart OpenCode Dev or Rune and approve Codex Usage if prompted.")
   }
 } catch (error) {
   console.error(error.message)

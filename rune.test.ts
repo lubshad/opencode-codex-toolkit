@@ -6,6 +6,16 @@ import { runInNewContext } from "node:vm"
 import { createRequire } from "node:module"
 
 const source = readFileSync(new URL("./rune/init.js", import.meta.url), "utf8")
+// Installed companions only get declared capabilities. --plugin-dir grants all of them.
+const nativeEntry = createRequire(import.meta.url).resolve("opencode-codex-toolkit/gui-experimental")
+const manifest = Bun.TOML.parse(readFileSync(nativeEntry, "utf8"))
+test("OpenCode Dev resolves the packaged native companion", () => {
+  expect(nativeEntry).toBe(requireRune.resolve("./plugin.toml"))
+  expect(manifest.id).toBe("opencode-codex-toolkit")
+})
+function requireCapability(name: string) {
+  if (!manifest.capabilities?.includes(name)) throw Error("Missing plugin capability: " + name)
+}
 const requireRune = createRequire(new URL("./rune/init.js", import.meta.url))
 const account = (label: string, active: boolean) => ({
   id: label, identity: `${label}-workspace`, label, active, state: "ready", resetCredits: 1,
@@ -14,6 +24,8 @@ const account = (label: string, active: boolean) => ({
 type Call = [string, string, Record<string, unknown>, { server: string; directory: string }]
 const ok = (output: unknown) => ({ ok: true, json: { output } })
 type Node = {
+  onPointerMove?: (event: { nx: number; ny: number; inside: boolean }) => void
+  onHover?: (event: { entered: boolean }) => void
   key?: string; text?: string; label?: string; pin?: object; checked?: boolean; disabled?: boolean
   onPress?: () => Promise<void>; onChange?: (event: { checked?: boolean; value?: string }) => void; children?: Node[]
 }
@@ -45,6 +57,7 @@ function mount(reply: (...call: Call) => unknown, request = async (...args: any[
     cancel(fn: () => Promise<void>) { timers.delete(fn) },
   }
   const ui = {
+    surface: (props: Node) => props,
     select: (props: Node) => props, image: (props: Node) => props, icon: () => ({}), iconButton: (props: Node) => props, button: (props: Node) => props, field: (props: Node) => props,
     checkbox: (props: Node) => props,
     text: (text: string) => ({ text }), col: container, row: container, box: container, divider: () => ({}),
@@ -73,7 +86,11 @@ function mount(reply: (...call: Call) => unknown, request = async (...args: any[
       Store: { Value: (_name: string, value: string) => ({ Get: () => value, Set: (v: string) => { value = v }, Version: () => 0 }) },
       Images: { FromSvg: () => "chart", Release() {} },
       App: { Platform: "macos" },
-      Process: {
+      get Process() {
+        requireCapability("process")
+        return this.processMock
+      },
+      processMock: {
         RunAsync: ({ args }: { args: string[] }) => runFile!({ action: args.at(-2)!, stdin: "" }),
         Spawn({ args }: { args: string[] }) {
           const action = args.at(-2)!
@@ -108,7 +125,11 @@ function mount(reply: (...call: Call) => unknown, request = async (...args: any[
       Server: {
         IsLive: () => true, CanWrite: () => true, Connected: signal("connected"), OnEvent: signal,
         RequestAsync: request, EncodeUri: encodeURIComponent,
-        RpcAsync: async (...call: Call) => { calls.push(call); return reply(...call) },
+        RpcAsync: async (...call: Call) => {
+          requireCapability("server-write")
+          calls.push(call)
+          return reply(...call)
+        },
       },
       Popover: {
         IsOpen: (id: string) => popover?.id === id,
@@ -154,9 +175,9 @@ function mount(reply: (...call: Call) => unknown, request = async (...args: any[
     setNarrow() { narrow = true },
     trigger: () => { expect(command.slash.name).toBe("codex"); return command.run() },
     nodes: () => flatten(panel.render(view)),
-    analytics() {
+    analytics(width = 600) {
       expect(opened).toBe("analytics")
-      return flatten(analytics.render(view, { sessionId: session.id, width: 600 }))
+      return flatten(analytics.render(view, { sessionId: session.id, width }))
     },
   }
 }
@@ -179,6 +200,37 @@ test("expanding the popover opens analytics and month changes use the loaded sna
   expect(app.analytics().some(node => node.text === "$0.01")).toBe(true)
   await app.analytics().find(node => node.label === "Previous month")!.onPress!()
   expect(app.analytics().some(node => node.text === "0.001M")).toBe(true)
+  expect(app.calls.filter(call => call[1] === "history")).toHaveLength(1)
+})
+
+test("donut hover follows the drawn arcs and clears in the hole, gaps and on exit", async () => {
+  const app = mount((_, method) => method === "history" ? ok({
+    today: "2026-12-15", refreshAfterMs: 50000, accounts: [
+      { id: "a", label: "Work", days: [{ date: "2026-12-12", tokens: 1000000 }] },
+      { id: "b", label: "Empty", days: [] },
+      { id: "c", label: "Studio", days: [{ date: "2026-12-12", tokens: 3000000 }] },
+    ],
+  }) : ok({ accounts: [account("Work", true)] }))
+  await Promise.all(app.jobs)
+  await app.trigger()
+  await app.nodes().find(node => node.key === "codex-expand")!.onPress!()
+  for (const width of [360, 1200]) {
+    const nodes = () => app.analytics(width)
+    const move = (nx: number, ny: number) => nodes().find(n => n.onPointerMove)!.onPointerMove!({ nx, ny, inside: true })
+    const detail = () => nodes().find(n => n.text?.includes("of total ·"))?.text
+    move(0.8, 0.2)
+    expect(detail()).toBe("Work · 1.0M tokens · 25.0% of total · $3.52 estimated")
+    move(0.07, 0.5)
+    expect(detail()).toBe("Studio · 3.0M tokens · 75.0% of total · $10.56 estimated")
+    move(0.5, 0.5)
+    expect(detail()).toBeUndefined()
+    move(0.8, 0.2)
+    move(0.93, 0.5)
+    expect(detail()).toBeUndefined()
+    move(0.8, 0.2)
+    nodes().find(n => n.key === "usage-donut")!.onHover!({ entered: false })
+    expect(detail()).toBeUndefined()
+  }
   expect(app.calls.filter(call => call[1] === "history")).toHaveLength(1)
 })
 
@@ -400,6 +452,7 @@ test("Rune reuses limits across sessions in the same workspace and keeps them af
   expect(rune.nodes().map(node => node.text)).toContain("72% remaining")
   reading = ok({ accounts: [{ ...account("Work", true), resetCredits: 0 }] })
   await rune.nodes().find(node => node.text === "Retry")!.onPress!()
+  expect(rune.calls.at(-1)?.[2]).toMatchObject({ manual: true, activeOnly: false })
   expect(rune.nodes().map(node => node.text)).toContain("Reset credits: 0")
   expect(rune.nodes().map(node => node.text)).not.toContain("Retry")
   rune.route({ id: "session-c", serverId: "server-a", directory: "/b" })
@@ -495,7 +548,7 @@ test("Rune cancels an active quota poll after the routed OpenAI run finishes", a
   })
   expect(rune.timers.size).toBe(0)
   expect(rune.calls).toHaveLength(4)
-  expect(rune.calls[3][2]).toEqual({ activeOnly: true, includeCreditExpiry: false })
+  expect(rune.calls[3][2]).toEqual({ activeOnly: false, includeCreditExpiry: false, background: true })
 })
 
 test("Add account starts the routed browser method, retries a redirect and refreshes after success", async () => {
@@ -614,4 +667,18 @@ test("Rune popover shows closest next reset in brackets when multiple accounts e
   rows = [a, b]
   await rune.trigger()
   expect(rune.nodes().map(node => node.text)).toContain("Codex Usage (Next reset in 4h 43m)")
+})
+
+test("native popover uses automatic updates scoped to the routed server and directory", async () => {
+  const app = mount(() => ok({ accounts: [account("Work", true)] }))
+  await app.jobs[0]
+  await app.trigger()
+  expect(app.nodes().some(node => node.label === "Refresh quota" || node.text === "↻")).toBe(false)
+  const update = "rpc.opencode-codex-toolkit.quota.updated"
+  const before = app.calls.length
+  await app.emit(update, { serverId: "server-b", directory: "/a" })
+  await app.emit(update, { serverId: "server-a", directory: "/b" })
+  expect(app.calls.length).toBe(before)
+  await app.emit(update, { serverId: "server-a", directory: "/a" })
+  expect(app.calls.at(-1)?.[2]).toMatchObject({ cached: true, activeOnly: false })
 })

@@ -91,11 +91,12 @@ module.exports = plugin.defineWindow(ctx => {
     const key = JSON.stringify([target.serverId, target.directory])
     target.accounts = accountCache.get(key)
     target.active = accountCache.getActive(target.serverId)
-    target.runs = quotaPolling(() => refresh(target, { full: false }), {
+    target.runs = quotaPolling(() => {
+      if (current(target) && Server.IsLive()) return target.quotas.refreshActivity()
+    }, {
       now: () => System.Now(), schedule: (fn, ms) => task.delay(ms / 1000, fn), cancel: timer => task.cancel(timer),
     })
-    target.quotas = quotaRefresh(({ activeOnly, includeCreditExpiry }) =>
-      rpc(target, "status", { activeOnly, includeCreditExpiry }), snapshot => {
+    target.quotas = quotaRefresh(options => rpc(target, "status", options), snapshot => {
       target.active = snapshot.active
       target.accounts = snapshot.accounts
       target.error = snapshot.error
@@ -103,7 +104,7 @@ module.exports = plugin.defineWindow(ctx => {
         accountCache.setActive(target.serverId, snapshot.active)
         if (snapshot.accounts) accountCache.set(key, snapshot.accounts)
       }
-      target.runs.observed(Math.max(1000, snapshot.refreshAfterMs ?? 60_000))
+      target.runs.observed(snapshot.refreshAfterMs)
       changed.Fire()
     }, { accounts: target.accounts, active: target.active })
     changed.Fire()
@@ -288,7 +289,7 @@ module.exports = plugin.defineWindow(ctx => {
                 ...(account.active ? [ui.box({ px: 6, py: 1, border: "border-weak", radius: 8 }, [ui.text("Active", muted)])] : []),
               ]),
               ui.row({ align: "center", justify: "end", grow: 1, gap: 4, raise: expanded }, [
-                ...(!ready || observed == null ? [] : [ui.text(`Last checked ${I18n.Date(observed, "time")}`, {
+                ...(observed == null ? [] : [ui.text(`${account.stale ? "Stale · " : ""}Last checked ${I18n.Date(observed, "time")}`, {
                   ...muted, help: I18n.Date(observed, "dateTime"),
                 })]),
                 ui.button({ key: menuKey, text: "⋯", label: `Actions for ${account.label}`, size: "small",
@@ -330,7 +331,7 @@ module.exports = plugin.defineWindow(ctx => {
             : "Codex limits unavailable. Check that the toolkit server plugin is installed.", muted))
           children.push(ui.row({}, [
             ui.button({ text: "Retry", size: "small", disabled: !!target.pending,
-              onPress: () => { if (current(target) && Server.IsLive()) return target.quotas.refreshMenu() } }),
+              onPress: () => { if (current(target) && Server.IsLive()) return target.quotas.refreshManual() } }),
           ]))
         }
         return ui.col({ w: 400, maxH: 560, shrink: true, scrollY: true,
@@ -356,6 +357,11 @@ module.exports = plugin.defineWindow(ctx => {
   for (const name of ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "session.idle"]) {
     onSessionEvent(name, target => target.runs.finish(target.id))
   }
+  Server.OnEvent("rpc." + rpcID + ".updated").Connect(event => {
+    if (!scope || scope.serverId !== event.serverId || !Server.IsLive()) return
+    if (event.directory && scope.directory !== event.directory) return
+    return scope.quotas.changed(!Popover.IsOpen("usage"))
+  })
   Server.OnEvent("credential.switched").Connect(event => {
     const data = event.data?.integrationID ? event.data : event.data?.data
     if (scope && event.serverId === scope.serverId && data?.integrationID === "openai") {

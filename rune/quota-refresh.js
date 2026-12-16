@@ -1,5 +1,5 @@
 /** @typedef {import("../quota-rpc").QuotaAccount} Account */
-/** @typedef {{activeOnly?: boolean, includeCreditExpiry?: boolean, force?: boolean, signal?: AbortSignal}} RefreshOptions */
+/** @typedef {{activeOnly?: boolean, includeCreditExpiry?: boolean, force?: boolean, manual?: boolean, background?: boolean, cached?: boolean, signal?: AbortSignal}} RefreshOptions */
 /** @typedef {{accounts: Account[] | undefined, active: Account | undefined, error: boolean, refreshAfterMs?: number}} Snapshot */
 
 function quotaAccountCache() {
@@ -29,7 +29,7 @@ function quotaAccountCache() {
 
 /**
  * Owns reply precedence and retains full account details across active-only reads.
- * @param {(options: {activeOnly: boolean, includeCreditExpiry: boolean, signal?: AbortSignal}) => Promise<import("../quota-rpc").QuotaStatus>} request
+ * @param {(options: {activeOnly: boolean, includeCreditExpiry: boolean, manual?: boolean, background?: boolean, cached?: boolean, signal?: AbortSignal}) => Promise<import("../quota-rpc").QuotaStatus>} request
  * @param {(snapshot: Snapshot) => void} publish
  * @param {Pick<Snapshot, "active" | "accounts">} [cached]
  */
@@ -40,6 +40,10 @@ function quotaRefresh(request, publish, cached) {
   let latest
   let pending = false
   let disposed = false
+  /** @type {Promise<Snapshot> | undefined} */
+  let activity
+  /** @type {Promise<Snapshot> | undefined} */
+  let manualRead
 
   function applyActive(accounts, active, includeCreditExpiry) {
     return accounts?.map(account => {
@@ -55,7 +59,7 @@ function quotaRefresh(request, publish, cached) {
   }
 
   /** @param {RefreshOptions} [options] */
-  async function refresh({ activeOnly = false, includeCreditExpiry = false, force = false, signal } = {}) {
+  async function refresh({ activeOnly = false, includeCreditExpiry = false, force = false, manual, background, cached, signal } = {}) {
     if (disposed) return snapshot
     signal?.throwIfAborted()
     if (!force && pending) {
@@ -79,13 +83,21 @@ function quotaRefresh(request, publish, cached) {
 
     async function read() {
       try {
-        const result = await request({ activeOnly, includeCreditExpiry, signal })
+        const result = await request({ activeOnly, includeCreditExpiry, ...(signal ? { signal } : {}),
+          ...(manual ? { manual } : {}), ...(background ? { background } : {}), ...(cached ? { cached } : {}) })
         if (!Array.isArray(result.accounts)) throw new Error("Invalid Codex status")
         if (!disposed && !signal?.aborted && latest === job) {
           const active = result.accounts.find(account => account.active)
+          const accounts = activeOnly ? applyActive(snapshot.accounts, active, includeCreditExpiry)
+            : result.accounts.map(row => {
+              if (includeCreditExpiry || row.creditExpiry != null) return row
+              const old = snapshot.accounts?.find(a => a.id === row.id && a.identity === row.identity &&
+                a.state === row.state && a.resetCredits === row.resetCredits)
+              return old?.creditExpiry != null ? { ...row, creditExpiry: old.creditExpiry } : row
+            })
           snapshot = {
             active,
-            accounts: activeOnly ? applyActive(snapshot.accounts, active, includeCreditExpiry) : result.accounts,
+            accounts,
             error: activeOnly ? snapshot.error : false,
             refreshAfterMs: result.refreshAfterMs,
           }
@@ -105,6 +117,26 @@ function quotaRefresh(request, publish, cached) {
 
   return {
     refresh,
+    refreshManual() {
+      if (!manualRead) {
+        manualRead = refresh({ manual: true, force: true, includeCreditExpiry: true })
+          .finally(() => { manualRead = undefined })
+      }
+      return manualRead
+    },
+    refreshActivity() {
+      // A run can finish while the menu is reading an earlier snapshot.
+      if (!activity) {
+        activity = (async () => {
+          while (pending && latest && !disposed) await latest.result
+          return refresh({ background: true })
+        })().finally(() => { activity = undefined })
+      }
+      return activity
+    },
+    changed(activeOnly = false) {
+      if (!pending) return refresh({ activeOnly, cached: true })
+    },
     async refreshMenu(force = false) {
       if (!force && pending && latest?.includeCreditExpiry && !latest.activeOnly) return latest.result
       const basic = await refresh({ force })
@@ -174,7 +206,7 @@ function quotaPolling(refresh, clock) {
       else return check()
     },
     observed(ms = 60_000) {
-      due = clock.now() + (Number.isFinite(ms) ? Math.max(0, ms) : 60_000)
+      due = clock.now() + (Number.isFinite(ms) ? Math.max(1000, ms) : 60_000)
       schedule()
     },
     dispose() {
