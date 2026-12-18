@@ -43,10 +43,15 @@ function nextReset(accounts, now = Date.now()) {
   let earliest = Infinity
   for (const account of accounts) {
     if (account.state !== "ready") continue
+    let next = Infinity
+    let blockedUntil = now
     for (const window of account.windows ?? []) {
-      if (typeof window.reset !== "number" || !Number.isFinite(window.reset)) continue
-      if (window.reset < earliest && resetTime(window.reset, now).state === "pending") earliest = window.reset
+      const reset = Number.isFinite(window.reset) ? window.reset : Infinity
+      if (reset > now) next = Math.min(next, reset)
+      // A reset only helps once every exhausted window has cleared.
+      if (remaining(window) === 0) blockedUntil = Math.max(blockedUntil, reset)
     }
+    earliest = Math.min(earliest, Math.max(next, blockedUntil))
   }
   if (!Number.isFinite(earliest)) return undefined
   const time = resetTime(earliest, now)

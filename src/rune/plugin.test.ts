@@ -687,6 +687,19 @@ test("Rune popover shows closest next reset in brackets when multiple accounts e
   rows = [a, b]
   await rune.trigger()
   expect(rune.nodes().map(node => node.text)).toContain("Codex Usage (Next reset in 4h 43m)")
+
+  rows = [
+    { ...a, windows: [
+      { minutes: 300, remaining: 89, reset: now + 77 * min },
+      { minutes: 10080, remaining: 5, reset: now + 2460 * min },
+    ] },
+    { ...b, windows: [
+      { minutes: 300, remaining: 18, reset: now + 74 * min },
+      { minutes: 10080, remaining: 0, reset: now + 6360 * min },
+    ] },
+  ]
+  await rune.trigger()
+  expect(rune.nodes().map(node => node.text)).toContain("Codex Usage (Next reset in 1h 17m)")
 })
 
 test("native popover uses automatic updates scoped to the routed server and directory", async () => {
