@@ -175,6 +175,22 @@ test("TUI renames saved sign-ins and only removes them after confirmation", asyn
   assert.deepEqual(calls.at(-1), { credentialID: account.id })
 })
 
+test("usageTitle waits for all exhausted windows before counting an account reset", () => {
+  const now = 1_000_000
+  const min = 60_000
+  const other = { ...account, id: "other", windows: [] }
+  const title = (short: number, week: number | null, remaining = 0) =>
+    usageTitle([other, { ...account, windows: [
+      { ...weekly, minutes: 300, remaining, reset: now + short * min },
+      { ...weekly, reset: week === null ? null : now + week * min },
+    ] }], now)
+
+  assert.equal(title(74, 6360, 18), "Codex Usage (Next reset in 4d 10h)")
+  assert.equal(title(74, 6360), "Codex Usage (Next reset in 4d 10h)")
+  assert.equal(title(74, 30), "Codex Usage (Next reset in 1h 14m)")
+  assert.equal(title(74, null), "Codex Usage")
+})
+
 test("usageTitle shows the earliest pending reset in brackets only when multiple accounts exist", () => {
   const now = 1_000_000
   const min = 60_000

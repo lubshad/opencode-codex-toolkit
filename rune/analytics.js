@@ -110,8 +110,11 @@ function dashboard(model, width, graphic, pricing, choose, selected, hover, navi
     ...(model.stale ? [muted("Some accounts could not refresh. Totals may include cached data or be incomplete.")] : []),
     row([text("Accounts", 16), muted(`Daily tokens · 0M–${formatTokens(model.maximum)}`), muted("Est. cost")], { wrap: true }),
   ]
-  for (const account of model.rows) {
-    const reported = account.values.some(n => n !== null)
+  const accounts = model.rows.map(account => ({
+    account, reported: account.values.some(n => n !== null),
+  }))
+  accounts.sort((a, b) => b.account.tokens - a.account.tokens || Number(b.reported) - Number(a.reported))
+  for (const { account, reported } of accounts) {
     const details = column([
       ui.row({ align: "center", gap: 6, w: "full" }, [ui.box({ w: 9, h: 9, radius: 3, fill: account.color }, []), text(account.label)]),
       text(reported ? formatTokens(account.tokens) : "—", 20),

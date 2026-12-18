@@ -203,6 +203,26 @@ test("expanding the popover opens analytics and month changes use the loaded sna
   expect(app.calls.filter(call => call[1] === "history")).toHaveLength(1)
 })
 
+test("analytics ranks accounts by selected month, with missing reports below zero usage", async () => {
+  const accounts = [
+    { id: "a", label: "Empty", days: [] },
+    { id: "b", label: "Work", days: [{ date: "2026-12-01", tokens: 5 }, { date: "2026-11-01", tokens: 8 }] },
+    { id: "c", label: "Studio", days: [{ date: "2026-12-01", tokens: 3 }, { date: "2026-12-02", tokens: 3 }] },
+    { id: "d", label: "Idle", days: [{ date: "2026-12-01", tokens: 0 }] },
+  ]
+  const app = mount((_, method) => method === "history"
+    ? ok({ today: "2026-12-15", accounts })
+    : ok({ accounts: [account("Work", true)] }))
+  await Promise.all(app.jobs)
+  await app.trigger()
+  await app.nodes().find(node => node.key === "codex-expand")!.onPress!()
+  const labels = () => app.analytics().map(node => node.text).filter(text => accounts.some(a => a.label === text))
+  expect(labels()).toEqual(["Studio", "Work", "Idle", "Empty"])
+  await app.analytics().find(node => node.label === "Previous month")!.onPress!()
+  expect(labels()).toEqual(["Work", "Empty", "Studio", "Idle"])
+  expect(app.calls.filter(call => call[1] === "history")).toHaveLength(1)
+})
+
 test("donut hover follows the drawn arcs and clears in the hole, gaps and on exit", async () => {
   const app = mount((_, method) => method === "history" ? ok({
     today: "2026-12-15", refreshAfterMs: 50000, accounts: [
@@ -667,6 +687,19 @@ test("Rune popover shows closest next reset in brackets when multiple accounts e
   rows = [a, b]
   await rune.trigger()
   expect(rune.nodes().map(node => node.text)).toContain("Codex Usage (Next reset in 4h 43m)")
+
+  rows = [
+    { ...a, windows: [
+      { minutes: 300, remaining: 89, reset: now + 77 * min },
+      { minutes: 10080, remaining: 5, reset: now + 2460 * min },
+    ] },
+    { ...b, windows: [
+      { minutes: 300, remaining: 18, reset: now + 74 * min },
+      { minutes: 10080, remaining: 0, reset: now + 6360 * min },
+    ] },
+  ]
+  await rune.trigger()
+  expect(rune.nodes().map(node => node.text)).toContain("Codex Usage (Next reset in 1h 17m)")
 })
 
 test("native popover uses automatic updates scoped to the routed server and directory", async () => {
