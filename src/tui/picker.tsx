@@ -2,7 +2,7 @@ import type { Plugin } from "@opencode/plugin/tui"
 import type { InputRenderable, ScrollBoxRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, type Accessor } from "solid-js"
-import { filterAccounts, pickerQuota, usageTitle } from "./display"
+import { filterAccounts, pickerQuota, usageSubtitle } from "./display"
 import type { QuotaAccount } from "../quota/rpc"
 
 export const usageActions = ["Add account", "Import accounts", "Export all"] as const
@@ -27,7 +27,11 @@ export function pickAccount(ctx: Plugin.Context, accounts: Accessor<readonly Quo
       const [selectedID, setSelectedID] = createSignal(current)
       const index = createMemo(() => Math.max(0, rows().findIndex(row => row.id === selectedID())))
       const [scroll, setScroll] = createSignal<ScrollBoxRenderable>()
-      const height = () => Math.min(Math.max(1, rows().length), Math.max(1, size().height - (failed() && accounts() ? 11 : 10)))
+      const subtitle = createMemo(() => usageSubtitle(accounts()))
+      const height = () => {
+        const reserved = (failed() && accounts() ? 11 : 10) + (subtitle() ? 1 : 0)
+        return Math.min(Math.max(1, rows().length), Math.max(1, size().height - reserved))
+      }
       const emptyMessage = () => {
         const saved = accounts()
         if (saved) return saved.length ? "No matching accounts" : "No saved accounts"
@@ -37,7 +41,6 @@ export function pickAccount(ctx: Plugin.Context, accounts: Accessor<readonly Quo
         const headings = new Set(accounts()?.filter(row => row.state === "ready").map(row => pickerQuota(row).window))
         return headings.size === 1 ? [...headings][0] : "Short"
       })
-      const heading = createMemo(() => usageTitle(accounts(), Date.now()))
       let search: InputRenderable | undefined
 
       onMount(() => {
@@ -88,9 +91,12 @@ export function pickAccount(ctx: Plugin.Context, accounts: Accessor<readonly Quo
       return (
         <box flexDirection="column" paddingX={2} paddingBottom={1}>
           <box flexDirection="row" justifyContent="space-between" gap={1}>
-            <text flexGrow={1} minWidth={0} wrapMode="none" truncate fg={theme().text.base}><b>{heading()}</b></text>
+            <text flexGrow={1} minWidth={0} wrapMode="none" truncate fg={theme().text.base}><b>Codex Usage</b></text>
             <text flexShrink={0} fg={theme().text.base} onMouseUp={openActions}>⋯ Actions</text>
           </box>
+          <Show when={subtitle()}>{text =>
+            <text fg={theme().text.muted} wrapMode="none" truncate>{text()}</text>
+          }</Show>
           <input ref={el => { search = el }} value={query()} placeholder="Search accounts…"
             textColor={theme().text.base} focusedTextColor={theme().text.base}
             backgroundColor={theme().background.formfield.base} focusedBackgroundColor={theme().background.formfield.focused}
