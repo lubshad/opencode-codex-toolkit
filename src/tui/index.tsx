@@ -158,6 +158,10 @@ export default Plugin.define({
             if (action && (!account || !actions(account).includes(action))) continue
           }
           if (!action || signal.aborted) continue
+          if (action === "Retry") {
+            refreshMenu()
+            continue
+          }
           try {
             const outcome = await perform(action, account, accounts())
             if (outcome && !signal.aborted) {

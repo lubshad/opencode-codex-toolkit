@@ -1,7 +1,13 @@
 import type { QuotaAccount, ResetWindow } from "../quota/rpc"
-import { quotaWindows as windows, remaining as quotaRemaining, resetTime } from "../../rune/quota-display.js"
+import { quotaWindows as windows, remaining as quotaRemaining, resetTime, resetSubtitle } from "../../rune/quota-display.js"
 
-export { quotaBadge as badge, usageTitle } from "../../rune/quota-display.js"
+export { quotaBadge as badge } from "../../rune/quota-display.js"
+
+export function usageSubtitle(accounts: readonly QuotaAccount[] | undefined, now = Date.now()) {
+  return resetSubtitle(accounts, now, (reset, includeDate) => includeDate
+    ? timestamp(reset, now, true)
+    : clockTime(new Date(reset)))
+}
 
 export function pickerQuota(account: QuotaAccount) {
   const ready = account.state === "ready"
@@ -34,10 +40,14 @@ function quotaRow(name: string, w: ResetWindow | undefined, now: number) {
       : time.state === "pending" ? `Resets in ${time.duration}` : "Reset time passed" }
 }
 
+function clockTime(date: Date) {
+  return date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+}
+
 function timestamp(value: number, now: number, showToday: boolean) {
   const date = new Date(value)
   const today = new Date(now)
-  const time = date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+  const time = clockTime(date)
   if (!showToday && date.toDateString() === today.toDateString()) return time
   const day = date.toLocaleDateString(undefined, {
     month: "short", day: "numeric", ...(date.getFullYear() !== today.getFullYear() ? { year: "numeric" } : {}),
@@ -68,7 +78,7 @@ export function actions(a: QuotaAccount) {
     ...(a.state === "ready" ? [
       ...(!a.active ? ["Switch to this account"] : []), "Export account",
       ...((a.resetCredits ?? 0) > 0 ? ["Use a reset credit"] : []),
-    ] : ["Reconnect"]),
+    ] : a.state === "unavailable" ? ["Retry", "Reconnect"] : ["Reconnect"]),
     ...(a.replacementID ? ["Verify and replace old sign-in"] : []),
     "Rename", "Remove",
   ]

@@ -1,6 +1,6 @@
 const plugin = require("@opencode/plugin")
 const ui = require("@opencode/ui")
-const { quotaBadge, quotaWindows, remaining, resetTime, usageTitle } = require("./quota-display")
+const { quotaBadge, quotaWindows, remaining, resetTime, resetSubtitle } = require("./quota-display")
 const { quotaAccountCache, quotaRefresh, quotaPolling } = require("./quota-refresh")
 const { resetCreditAttempts, accountExportError } = require("./workflows")
 
@@ -239,9 +239,18 @@ module.exports = plugin.defineWindow(ctx => {
           shadow: "floating", raise: true, onPress: () => {},
         }, items)
         const now = System.Now()
+        const retryButton = () => ui.button({
+          text: "Retry", size: "small", disabled: !live || !!target.pending,
+          onPress: () => { if (current(target) && Server.IsLive() && !target.pending) return target.quotas.refreshManual() },
+        })
+        const subtitle = resetSubtitle(target.accounts, now, (reset, includeDate) =>
+          I18n.Date(reset, includeDate ? "dateTime" : "time"))
         const children = [
-          ui.row({ w: "full", justify: "between", align: "center", gap: 6, raise: usageMenuOpen }, [
-            ui.text(usageTitle(target.accounts, now), { size: 14, weight: "semibold", wrap: true, shrink: true }),
+          ui.row({ w: "full", justify: "between", align: subtitle ? "start" : "center", gap: 6, raise: usageMenuOpen }, [
+            ui.col({ shrink: true, gap: 3 }, [
+              ui.text(title, { size: 14, weight: "semibold" }),
+              ...(subtitle ? [ui.text(subtitle, { ...muted, size: 12 })] : []),
+            ]),
             ...(!empty ? [ui.row({ align: "center", raise: usageMenuOpen }, [
               ui.button({ key: "codex-expand", text: "↗", label: "Open token usage sidebar", size: "small",
                 variant: "ghost", onPress: () => {
@@ -317,7 +326,8 @@ module.exports = plugin.defineWindow(ctx => {
             ]))
             if (account.creditExpiry != null) details.push(ui.text(`Next credit expires: ${I18n.Date(account.creditExpiry, "dateTime")}`, muted))
           } else {
-            details.push(ui.row({}, [
+            details.push(ui.row({ gap: 6, wrap: true }, [
+              ...(account.state === "unavailable" ? [retryButton()] : []),
               ui.button({ text: "Reconnect", size: "small", disabled: actionsDisabled, onPress: () => connect(target, account) }),
               ...(account.replacementID ? [ui.button({ text: "Verify and replace old sign-in", size: "small", disabled: actionsDisabled,
                 onPress: () => replace(target, account) })] : []),
@@ -329,10 +339,9 @@ module.exports = plugin.defineWindow(ctx => {
           children.push(ui.text(target.accounts
             ? "Could not refresh Codex limits. Showing last checked values."
             : "Codex limits unavailable. Check that the toolkit server plugin is installed.", muted))
-          children.push(ui.row({}, [
-            ui.button({ text: "Retry", size: "small", disabled: !!target.pending,
-              onPress: () => { if (current(target) && Server.IsLive()) return target.quotas.refreshManual() } }),
-          ]))
+          if (!target.accounts?.some(account => account.state === "unavailable")) {
+            children.push(ui.row({}, [retryButton()]))
+          }
         }
         return ui.col({ w: 400, maxH: 560, shrink: true, scrollY: true,
           fill: "surface-1", border: "border-base", radius: 8, shadow: "floating", role: "region", label: title,

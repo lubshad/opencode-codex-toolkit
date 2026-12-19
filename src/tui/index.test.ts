@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import type { Plugin } from "@opencode/plugin/tui"
-import { accountDetails, actions, badge, filterAccounts, pickerQuota, usageTitle } from "./display"
+import { accountDetails, actions, badge, filterAccounts, pickerQuota, usageSubtitle } from "./display"
 import { accountActions } from "./actions"
 import type { QuotaAccount } from "../quota/rpc"
 import { quotaRefresh } from "../../rune/quota-refresh.js"
@@ -85,6 +85,7 @@ test("unknown 5h quota is n/a in the menu and details and falls back to weekly i
   assert.equal(badge(account), "Codex · Work · Weekly 0%")
   assert.equal(badge({ ...account, windows: [week, { ...weekly, minutes: 300 }] }), "Codex · Work · 5h 0%")
   assert.ok(!actions(account).includes("Switch to this account"))
+  assert.deepEqual(actions({ ...account, state: "unavailable" }), ["Retry", "Reconnect", "Rename", "Remove"])
   assert.deepEqual(actions({ ...account, state: "reconnect", replacementID: "two" }), ["Reconnect", "Verify and replace old sign-in", "Rename", "Remove"])
 })
 
@@ -175,23 +176,29 @@ test("TUI renames saved sign-ins and only removes them after confirmation", asyn
   assert.deepEqual(calls.at(-1), { credentialID: account.id })
 })
 
-test("usageTitle waits for all exhausted windows before counting an account reset", () => {
-  const now = 1_000_000
+function localTime(reset: number) {
+  return new Date(reset).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+}
+
+test("usageSubtitle waits for all exhausted windows before counting an account reset", () => {
+  const now = new Date(2026, 5, 1, 23, 45).getTime()
   const min = 60_000
   const other = { ...account, id: "other", windows: [] }
+  const reset = new Date(now + 6360 * min)
+  const day = reset.toLocaleDateString(undefined, { month: "short", day: "numeric" })
   const title = (short: number, week: number | null, remaining = 0) =>
-    usageTitle([other, { ...account, windows: [
+    usageSubtitle([other, { ...account, windows: [
       { ...weekly, minutes: 300, remaining, reset: now + short * min },
       { ...weekly, reset: week === null ? null : now + week * min },
     ] }], now)
 
-  assert.equal(title(74, 6360, 18), "Codex Usage (Next reset in 4d 10h)")
-  assert.equal(title(74, 6360), "Codex Usage (Next reset in 4d 10h)")
-  assert.equal(title(74, 30), "Codex Usage (Next reset in 1h 14m)")
-  assert.equal(title(74, null), "Codex Usage")
+  assert.equal(title(74, 6360, 18), `Next reset in 4d 10h · ${day}, ${localTime(reset.getTime())}`)
+  assert.equal(title(74, 6360), `Next reset in 4d 10h · ${day}, ${localTime(reset.getTime())}`)
+  assert.equal(title(74, 30), `Next reset in 1h 14m · ${localTime(now + 74 * min)}`)
+  assert.equal(title(74, null), undefined)
 })
 
-test("usageTitle shows the earliest pending reset in brackets only when multiple accounts exist", () => {
+test("usageSubtitle shows the earliest pending reset only when multiple accounts exist", () => {
   const now = 1_000_000
   const min = 60_000
   const first = {
@@ -225,10 +232,10 @@ test("usageTitle shows the earliest pending reset in brackets only when multiple
     windows: [{ ...weekly, minutes: 300, remaining: 0, reset: now + 10 * min }],
   }
 
-  assert.equal(usageTitle(undefined, now), "Codex Usage")
-  assert.equal(usageTitle([], now), "Codex Usage")
-  assert.equal(usageTitle([second], now), "Codex Usage")
-  assert.equal(usageTitle([first, second], now), "Codex Usage (Next reset in 4h 43m)")
-  assert.equal(usageTitle([first, past, reconnect], now), "Codex Usage (Next reset in 4h 51m)")
-  assert.equal(usageTitle([past, { ...account, windows: [weekly] }], now), "Codex Usage")
+  assert.equal(usageSubtitle(undefined, now), undefined)
+  assert.equal(usageSubtitle([], now), undefined)
+  assert.equal(usageSubtitle([second], now), undefined)
+  assert.equal(usageSubtitle([first, second], now), `Next reset in 4h 43m · ${localTime(now + 283 * min)}`)
+  assert.equal(usageSubtitle([first, past, reconnect], now), `Next reset in 4h 51m · ${localTime(now + 291 * min)}`)
+  assert.equal(usageSubtitle([past, { ...account, windows: [weekly] }], now), undefined)
 })

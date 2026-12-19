@@ -607,6 +607,29 @@ test("Add account starts the routed browser method, retries a redirect and refre
   expect(rune.calls.at(-1)?.[2]).toEqual({ activeOnly: false, includeCreditExpiry: true })
 })
 
+test("failed account fetch offers Retry first and recovers without reconnecting", async () => {
+  const ready = account("Work", true)
+  const failed = { ...ready, state: "unavailable", windows: [] }
+  const retry = Promise.withResolvers<unknown>()
+  const rune = mount((_, method, input) => {
+    expect(method).toBe("status")
+    return input.manual ? retry.promise : ok({ accounts: [failed] })
+  })
+  await rune.trigger()
+  const buttons = rune.nodes().filter(node => node.text === "Retry" || node.text === "Reconnect")
+  expect(buttons.map(node => node.text)).toEqual(["Retry", "Reconnect"])
+  const first = buttons[0].onPress!()
+  const second = buttons[0].onPress!()
+  expect(rune.calls.filter(call => call[2].manual)).toHaveLength(1)
+  retry.resolve(ok({ accounts: [ready] }))
+  await Promise.all([first, second])
+  const text = rune.nodes().map(node => node.text)
+  expect(text).toContain("72% remaining")
+  expect(text).not.toContain("Retry")
+  expect(text).not.toContain("Reconnect")
+  expect(rune.urls).toEqual([])
+})
+
 test("Reconnect replaces only the selected matching account and keeps other sign-ins separate", async () => {
   const identity = JSON.stringify(["owner@example.test", "work"])
   for (const [previous, email, workspace, replace] of [
@@ -662,7 +685,7 @@ test("a late reconnect attempt is cancelled on its original server after navigat
     { server: "server-a", directory: "/a", timeout: 30 }])
 })
 
-test("Rune popover shows closest next reset in brackets when multiple accounts exist", async () => {
+test("Rune popover shows closest next reset with local time when multiple accounts exist", async () => {
   const min = 60_000
   const now = 1_000
   const a = {
@@ -684,9 +707,11 @@ test("Rune popover shows closest next reset in brackets when multiple accounts e
   await rune.trigger()
   expect(rune.nodes().map(node => node.text)).toContain("Codex Usage")
 
+  expect(rune.nodes().some(node => node.text?.startsWith("Next reset"))).toBe(false)
   rows = [a, b]
   await rune.trigger()
-  expect(rune.nodes().map(node => node.text)).toContain("Codex Usage (Next reset in 4h 43m)")
+  expect(rune.nodes().map(node => node.text)).toContain("Codex Usage")
+  expect(rune.nodes().map(node => node.text)).toContain(`Next reset in 4h 43m · time:${now + 283 * min}`)
 
   rows = [
     { ...a, windows: [
@@ -699,7 +724,11 @@ test("Rune popover shows closest next reset in brackets when multiple accounts e
     ] },
   ]
   await rune.trigger()
-  expect(rune.nodes().map(node => node.text)).toContain("Codex Usage (Next reset in 1h 17m)")
+  expect(rune.nodes().map(node => node.text)).toContain(`Next reset in 1h 17m · time:${now + 77 * min}`)
+
+  rows = [a, b].map(row => ({ ...row, windows: [{ minutes: 300, remaining: 0, reset: now + 1440 * min }] }))
+  await rune.trigger()
+  expect(rune.nodes().map(node => node.text)).toContain(`Next reset in 1d 0h · dateTime:${now + 1440 * min}`)
 })
 
 test("native popover uses automatic updates scoped to the routed server and directory", async () => {

@@ -53,15 +53,20 @@ function nextReset(accounts, now = Date.now()) {
     }
     earliest = Math.min(earliest, Math.max(next, blockedUntil))
   }
-  if (!Number.isFinite(earliest)) return undefined
-  const time = resetTime(earliest, now)
-  return time.state === "pending" ? time.duration : undefined
+  return Number.isFinite(earliest) ? earliest : undefined
 }
 
-/** @param {readonly import("../quota-rpc").QuotaAccount[] | undefined} accounts @param {number} [now] */
-function usageTitle(accounts, now = Date.now()) {
-  const duration = nextReset(accounts, now)
-  return duration ? `Codex Usage (Next reset in ${duration})` : "Codex Usage"
+/**
+ * @param {readonly import("../quota-rpc").QuotaAccount[] | undefined} accounts
+ * @param {number} now
+ * @param {(reset: number, includeDate: boolean) => string} format
+ */
+function resetSubtitle(accounts, now, format) {
+  const reset = nextReset(accounts, now)
+  if (reset == null) return undefined
+  const time = resetTime(reset, now)
+  if (time.state !== "pending") return undefined
+  return `Next reset in ${time.duration} · ${format(reset, reset - now >= 86_400_000)}`
 }
 
-module.exports = { quotaBadge, quotaWindows, remaining, resetTime, nextReset, usageTitle }
+module.exports = { quotaBadge, quotaWindows, remaining, resetTime, resetSubtitle }
