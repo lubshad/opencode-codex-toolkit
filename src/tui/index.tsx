@@ -57,7 +57,7 @@ function details(ctx: Plugin.Context, account: QuotaAccount, latest: () => Quota
                         <text width={7} fg={theme().text.base}><b>{row.name}</b></text>
                         <Show when={width() >= 34}>
                           <text width={12} fg={row.color ?? theme().text.base}>
-                            {row.filled}<span style={{ fg: theme().text.faint }}>{row.track}</span>
+                            {row.filled}<span style={{ fg: theme().text.muted }}>{row.track}</span>
                           </text>
                         </Show>
                         <text width={13} fg={row.color ?? theme().text.base}>{row.remaining}</text>

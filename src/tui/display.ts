@@ -9,7 +9,7 @@ export function footerBadge(accounts: readonly QuotaAccount[] | undefined) {
   return { text: summary ? summaryBadge(summary) : quotaBadge(active), color: badgeColor(summary, active) }
 }
 
-type Segment = { text: string; color?: string }
+type Segment = { text: string; color?: string; muted?: boolean }
 export function summaryLines(accounts: readonly QuotaAccount[] | undefined, width: number, height: number): Segment[][] {
   const s = quotaSummary(accounts)
   if (!s || height < 13) return []
@@ -22,7 +22,7 @@ export function summaryLines(accounts: readonly QuotaAccount[] | undefined, widt
     const { filled, track } = bar(value)
     const color = quotaColor(value)
     const parts: Segment[] = [{ text: label.padEnd(7) }]
-    if (width >= 34) parts.push({ text: filled, color }, { text: track + " " })
+    if (width >= 34) parts.push({ text: filled, color }, { text: track + " ", muted: true })
     parts.push({ text: percentage(value).padStart(5), color })
     return parts
   }
@@ -62,7 +62,8 @@ function bar(remaining: number | null) {
   const width = 12
   const cells = remaining == null || remaining <= 0 ? 0 : remaining >= 100 ? width
     : Math.max(1, Math.min(width - 1, Math.round(remaining * width / 100)))
-  return { filled: "█".repeat(cells), track: remaining == null ? "" : "░".repeat(width - cells) }
+  // Half-height cells leave a small visual gap between adjacent quota rows.
+  return { filled: "▀".repeat(cells), track: remaining == null ? "" : "▀".repeat(width - cells) }
 }
 
 function quotaRow(name: string, w: ResetWindow | undefined, now: number) {

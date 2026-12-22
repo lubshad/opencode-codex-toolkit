@@ -23,6 +23,17 @@ test("quota colors agree across the footer, summary, picker and details at each 
   }
 })
 
+test("summary progress tracks use the muted theme color", () => {
+  const rows = [account, { ...account, id: "second", active: false }].map(row => ({
+    ...row, windows: [{ ...weekly, minutes: 300, remaining: 50 }, { ...weekly, remaining: 50 }],
+  }))
+  for (const line of summaryLines(rows, 56, 24).slice(1, 3)) {
+    assert.equal(line[1].text, "▀".repeat(6))
+    assert.equal(line[2].text, "▀".repeat(6) + " ")
+    assert.equal(line[2].muted, true)
+  }
+})
+
 test("the footer and unfiltered picker count weekly blocks as zero usable 5h quota", () => {
   const rows = [[20, 52], [100, 84], [60, 64], [90, 0]].map(([five, week], i) => ({
     ...account, id: String(i), active: i === 0, windows: [
@@ -159,8 +170,8 @@ test("compact account details distinguish exhausted and unavailable quota", () =
   assert.equal(view.credits, "Reset credits: 2")
   assert.match(view.expiry!, /^Next expires /)
   assert.deepEqual(view.quota, [
-    { name: "5h", color: "#6bd68b", remaining: "97% left", filled: "█".repeat(11), track: "░", reset: "Resets in 3h 17m" },
-    { name: "Weekly", color: "#ef6666", remaining: "0% left", filled: "", track: "░".repeat(12), reset: "Reset time unavailable" },
+    { name: "5h", color: "#6bd68b", remaining: "97% left", filled: "▀".repeat(11), track: "▀", reset: "Resets in 3h 17m" },
+    { name: "Weekly", color: "#ef6666", remaining: "0% left", filled: "", track: "▀".repeat(12), reset: "Reset time unavailable" },
   ])
   const unavailable = accountDetails({ ...account, active: false, windows: [{ ...weekly, remaining: null }] }, now)
   assert.equal(unavailable.title, "Work")

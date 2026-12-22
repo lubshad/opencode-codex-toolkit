@@ -30,7 +30,8 @@ export function pickAccount(ctx: Plugin.Context, accounts: Accessor<readonly Quo
       const summary = createMemo(() => summaryLines(accounts(), width(), size().height))
       const subtitle = createMemo(() => usageSubtitle(accounts()))
       const height = () => {
-        const reserved = (failed() && accounts() ? 11 : 10) + summary().length + (subtitle() ? 1 : 0)
+        const reserved = (failed() && accounts() ? 11 : 10) + summary().length
+          + Math.min(2, summary().length) + (subtitle() ? 2 : 0)
         return Math.min(Math.max(1, rows().length), Math.max(1, size().height - reserved))
       }
       const emptyMessage = () => {
@@ -95,13 +96,13 @@ export function pickAccount(ctx: Plugin.Context, accounts: Accessor<readonly Quo
             <text flexGrow={1} minWidth={0} wrapMode="none" truncate fg={theme().text.base}><b>Codex Usage</b></text>
             <text flexShrink={0} fg={theme().text.base} onMouseUp={openActions}>⋯ Actions</text>
           </box>
-          <For each={summary()}>{line =>
-            <text fg={theme().text.base} wrapMode="none" truncate>
-              <For each={line}>{part => <span style={{ fg: part.color ?? theme().text.base }}>{part.text}</span>}</For>
+          <For each={summary()}>{(line, i) =>
+            <text marginTop={i() < 2 ? 1 : 0} fg={theme().text.base} wrapMode="none" truncate>
+              <For each={line}>{part => <span style={{ fg: part.muted ? theme().text.muted : part.color ?? theme().text.base }}>{part.text}</span>}</For>
             </text>
           }</For>
           <Show when={subtitle()}>{text =>
-            <text fg={theme().text.muted} wrapMode="none" truncate>{text()}</text>
+            <text marginBottom={1} fg={theme().text.muted} wrapMode="none" truncate>{text()}</text>
           }</Show>
           <input ref={el => { search = el }} value={query()} placeholder="Search accounts…"
             textColor={theme().text.base} focusedTextColor={theme().text.base}
