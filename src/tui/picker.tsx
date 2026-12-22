@@ -96,7 +96,9 @@ export function pickAccount(ctx: Plugin.Context, accounts: Accessor<readonly Quo
             <text flexShrink={0} fg={theme().text.base} onMouseUp={openActions}>⋯ Actions</text>
           </box>
           <For each={summary()}>{line =>
-            <text fg={theme().text.base} wrapMode="none" truncate>{line}</text>
+            <text fg={theme().text.base} wrapMode="none" truncate>
+              <For each={line}>{part => <span style={{ fg: part.color ?? theme().text.base }}>{part.text}</span>}</For>
+            </text>
           }</For>
           <Show when={subtitle()}>{text =>
             <text fg={theme().text.muted} wrapMode="none" truncate>{text()}</text>
@@ -127,7 +129,8 @@ export function pickAccount(ctx: Plugin.Context, accounts: Accessor<readonly Quo
                   const muted = () => selected() ? fg() : theme().text.muted
                   const label = account.state === "ready" ? account.label + (account.stale ? " · Stale" : "")
                     : `${account.label} · ${account.state === "reconnect" ? "Reconnect" : "Unavailable"}`
-                  const inline = `${quota.window} ${quota.short} · W ${quota.weekly} · ${quota.credits} cr`
+                  const shortColor = () => selected() ? fg() : quota.shortColor ?? fg()
+                  const weeklyColor = () => selected() ? fg() : quota.weeklyColor ?? fg()
                   return (
                     <box height={1} flexShrink={0} flexDirection="row"
                       backgroundColor={selected() ? theme().background.action.primary.focused : undefined}
@@ -138,12 +141,16 @@ export function pickAccount(ctx: Plugin.Context, accounts: Accessor<readonly Quo
                         <Show when={aligned()} fallback={
                           <>
                             <Show when={account.active}><text flexShrink={0} fg={muted()}>Active</text></Show>
-                            <Show when={width() >= 36}><text flexShrink={0} fg={muted()}>{inline}</text></Show>
+                            <Show when={width() >= 36}><text flexShrink={0} fg={muted()}>
+                              <span style={{ fg: shortColor() }}>{quota.window} {quota.short}</span>
+                              {" · "}<span style={{ fg: weeklyColor() }}>W {quota.weekly}</span>
+                              {` · ${quota.credits} cr`}
+                            </text></Show>
                           </>
                         }>
                           <text width={6} flexShrink={0} fg={muted()}>{account.active ? "Active" : ""}</text>
-                          <text width={columns.short} flexShrink={0} fg={fg()}>{quota.short.padStart(columns.short)}</text>
-                          <text width={columns.weekly} flexShrink={0} fg={fg()}>{quota.weekly.padStart(columns.weekly)}</text>
+                          <text width={columns.short} flexShrink={0} fg={shortColor()}>{quota.short.padStart(columns.short)}</text>
+                          <text width={columns.weekly} flexShrink={0} fg={weeklyColor()}>{quota.weekly.padStart(columns.weekly)}</text>
                           <text width={columns.credits} flexShrink={0} fg={fg()}>{quota.credits.padStart(columns.credits)}</text>
                         </Show>
                       </box>

@@ -56,11 +56,11 @@ function details(ctx: Plugin.Context, account: QuotaAccount, latest: () => Quota
                       <box flexDirection="row" gap={1}>
                         <text width={7} fg={theme().text.base}><b>{row.name}</b></text>
                         <Show when={width() >= 34}>
-                          <text width={12} fg={theme().text.base}>
+                          <text width={12} fg={row.color ?? theme().text.base}>
                             {row.filled}<span style={{ fg: theme().text.faint }}>{row.track}</span>
                           </text>
                         </Show>
-                        <text width={13} fg={theme().text.base}>{row.remaining}</text>
+                        <text width={13} fg={row.color ?? theme().text.base}>{row.remaining}</text>
                       </box>
                       <Show when={row.reset}>
                         <text flexShrink={1} minWidth={0} fg={theme().text.muted}>{row.reset}</text>
@@ -122,7 +122,10 @@ export default Plugin.define({
       void quotas.changed()
     })
     const stopFooter = ctx.ui.slot({ append: "prompt.footer.status",
-      render: () => <text fg={ctx.theme.text.base}>{footerBadge(accounts())}</text> })
+      render: () => {
+        const badge = createMemo(() => footerBadge(accounts()))
+        return <text fg={badge().color ?? ctx.theme.text.base}>{badge().text}</text>
+      } })
     const stopSwitch = ctx.data.on("credential.switched", e => { if (e.data.integrationID === "openai") void refresh(true) })
     refresh()
 

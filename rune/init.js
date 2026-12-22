@@ -1,6 +1,6 @@
 const plugin = require("@opencode/plugin")
 const ui = require("@opencode/ui")
-const { quotaSummary, summaryBadge, percentage, quotaBadge, quotaWindows, remaining, resetTime, resetSubtitle } = require("./quota-display")
+const { quotaColor, badgeColor, quotaSummary, summaryBadge, percentage, quotaBadge, quotaWindows, remaining, resetTime, resetSubtitle } = require("./quota-display")
 const { quotaAccountCache, quotaRefresh, quotaPolling } = require("./quota-refresh")
 const { resetCreditAttempts, accountExportError } = require("./workflows")
 
@@ -28,27 +28,69 @@ function usageMeter(name, percent, label) {
   return ui.col({ w: "full", gap: 3 }, [
     ui.row({ w: "full", justify: "between", gap: 8 }, [
       ui.text(name, { size: 13, weight: "semibold" }),
-      ui.text(label, { size: 13 }),
+      ui.text(label, { size: 13, color: quotaColor(percent) }),
     ]),
     ...(percent !== null ? [ui.row({ w: "full", h: 8, fill: "surface-3" }, [
-      ui.box({ w: `${Math.max(0, Math.min(100, percent))}%`, h: 8, fill: "status-success" }, []),
+      ui.box({ w: `${Math.max(0, Math.min(100, percent))}%`, h: 8, fill: quotaColor(percent) }, []),
     ])] : []),
   ])
 }
 
-function summarySection(summary, subtitle) {
-  const line = (name, value) => ui.row({ w: "full", justify: "between", gap: 8 }, [
-    ui.text(name, { size: 13 }), ui.text(String(value), { size: 13, weight: "semibold" }),
-  ])
-  return ui.col({ w: "full", gap: 6 }, [
-    line("All accounts", summary.total),
-    usageMeter("5h remaining", summary.five, percentage(summary.five)),
-    usageMeter("Weekly remaining", summary.weekly, percentage(summary.weekly)),
-    line("Available accounts", `${summary.ready}/${summary.total}`),
-    line("Exhausted accounts", summary.exhausted),
-    ...(summary.stale ? [line("Stale", summary.stale)] : []),
-    ...(summary.unknown ? [line("Unavailable or incomplete", summary.unknown)] : []),
-    line("Equivalent full 5h quotas", summary.equivalent),
+function ringSvg(percent, color) {
+  const circle = '<circle cx="50" cy="50" r="45"'
+  let arc = ""
+  if (percent >= 100) arc = `${circle} stroke="${color}"/>`
+  else if (percent > 0) {
+    const angle = percent * Math.PI / 50
+    const x = 50 + 45 * Math.sin(angle), y = 50 - 45 * Math.cos(angle)
+    arc = `<path stroke="${color}" d="M 50 5 A 45 45 0 ${percent > 50 ? 1 : 0} 1 ${x} ${y}"/>`
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="304" height="304" viewBox="0 0 100 100" fill="none" stroke-width="9">${circle} stroke="#888888" stroke-opacity="0.28"/>${arc}</svg>`
+}
+
+function quotaRings(images) {
+  const cache = new Map()
+  function chart(name, percent) {
+    const color = quotaColor(percent)
+    let entry = cache.get(name)
+    if (!entry || entry.percent !== percent) {
+      if (entry?.image) images.Release(entry.image)
+      entry = { percent, image: images.FromSvg(ringSvg(percent, color)) }
+      cache.set(name, entry)
+    }
+    const size = 76
+    const pin = { left: 0, top: 0 }
+    return ui.col({ align: "center", grow: 1, gap: 7 }, [
+      ui.text(name, { size: 13, weight: "semibold" }),
+      ui.col({ w: size, h: size, align: "center", justify: "center" }, [
+        entry.image
+          ? ui.surface({ image: entry.image, pin, w: size, h: size, placeholder: "#00000000" })
+          : ui.box({ pin, w: size, h: size, radius: size, border: "border-base", borderWidth: 5 }, []),
+        ui.text(percentage(percent), { size: 16, weight: "semibold", color }),
+      ]),
+    ])
+  }
+  function dispose() {
+    for (const entry of cache.values()) if (entry.image) images.Release(entry.image)
+    cache.clear()
+  }
+  return { chart, dispose }
+}
+
+function summarySection(summary, subtitle, rings) {
+  const { ready, total, exhausted, stale, unknown, five, weekly, equivalent } = summary
+  const counts = [`${ready} of ${total} accounts ready`]
+  if (exhausted) counts.push(`${exhausted} exhausted`)
+  if (stale) counts.push(`${stale} stale`)
+  if (unknown) counts.push(`${unknown} unavailable or incomplete`)
+  const capacity = five === null ? "" : `${equivalent} full 5h ${equivalent === "1.0" ? "quota" : "quotas"} remaining`
+  return ui.col({ w: "full", align: "center", gap: 9 }, [
+    ui.row({ w: "full", gap: 12 }, [
+      rings.chart("5h remaining", five),
+      rings.chart("Weekly remaining", weekly),
+    ]),
+    ...(capacity ? [ui.text(capacity, { size: 13, weight: "semibold" })] : []),
+    ui.text(counts.join(" · "), { size: 13, wrap: true }),
     ...(subtitle ? [ui.text(subtitle, { ...muted, size: 12 })] : []),
   ])
 }
@@ -66,6 +108,7 @@ module.exports = plugin.defineWindow(ctx => {
   const { Sessions, Server, Popover, Dialog, Layout, System, I18n, Toast } = ctx.services
   const changed = ctx.CreateSignal()
   const redeemCredit = resetCreditAttempts(new Map(), () => System.RandomId())
+  const rings = quotaRings(ctx.services.Images)
   const accountCache = quotaAccountCache()
   let scope
   let disposed = false
@@ -230,7 +273,7 @@ module.exports = plugin.defineWindow(ctx => {
             if (scope?.id === session.id && scope.serverId === session.serverId && scope.directory === session.directory)
               return toggle(scope)
           },
-        }, [ui.text(text, { size: 13, truncate: true, shrink: true }), ui.text("▾", { size: 10 })])])
+        }, [ui.text(text, { size: 13, color: badgeColor(summary, active), truncate: true, shrink: true }), ui.text("▾", { size: 10 })])])
       })
     },
   })
@@ -292,7 +335,7 @@ module.exports = plugin.defineWindow(ctx => {
           ]),
         ]
         const totals = quotaSummary(target.accounts)
-        if (totals) children.push(summarySection(totals, subtitle))
+        if (totals) children.push(summarySection(totals, subtitle, rings))
         if (!live) {
           children.push(ui.text(target.accounts
             ? "Server disconnected. Showing last checked values."
@@ -407,6 +450,7 @@ module.exports = plugin.defineWindow(ctx => {
   Sessions.RoutedChanged.Connect(route)
   ctx.Disposing.Connect(() => {
     disposed = true
+    rings.dispose()
     close()
     scope?.runs.dispose()
     scope?.quotas.dispose()

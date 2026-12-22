@@ -10,26 +10,39 @@ const weekly = { minutes: 10080, remaining: 0, reset: null, observed: 0, source:
 const account: QuotaAccount = { id: "one", identity: "original", label: "Work", active: true,
   state: "ready", description: "Team", windows: [weekly], resetCredits: 1 }
 
+test("quota colors agree across the footer, summary, picker and details at each boundary", () => {
+  for (const [remaining, color] of [[0, "#ef6666"], [9, "#ef6666"], [10, "#e5ac45"],
+    [24, "#e5ac45"], [25, "#6bd68b"], [100, "#6bd68b"], [null, undefined]] as const) {
+    const row = { ...account, windows: [{ ...weekly, minutes: 300, remaining }, { ...weekly, remaining }] }
+    const rows = [row, { ...row, id: "second", active: false }]
+    assert.equal(footerBadge(rows).color, color)
+    assert.equal(footerBadge([row]).color, color)
+    assert.equal(summaryLines(rows, 56, 24)[2].at(-1)?.color, color)
+    assert.equal(pickerQuota(row).shortColor, color)
+    assert.equal(accountDetails(row).quota[1].color, color)
+  }
+})
+
 test("the footer and unfiltered picker count weekly blocks as zero usable 5h quota", () => {
   const rows = [[20, 52], [100, 84], [60, 64], [90, 0]].map(([five, week], i) => ({
     ...account, id: String(i), active: i === 0, windows: [
       { ...weekly, minutes: 300, remaining: five }, { ...weekly, remaining: week },
     ],
   }))
-  assert.equal(footerBadge(rows), "Codex · 5h 45% · 3/4 ready")
-  const lines = summaryLines(rows, 56, 24)
+  assert.equal(footerBadge(rows).text, "Codex · 5h 45% · 3/4 ready")
+  const lines = summaryLines(rows, 56, 24).map(line => line.map(p => p.text).join(""))
   assert.match(lines[0], /3\/4 ready · 1 exhausted/)
   assert.match(lines[1], /45% · 1.8 full quotas/)
   assert.match(lines[2], /50%/)
   assert.equal(summaryLines(rows, 40, 14).length, 1)
-  assert.equal(summaryLines(rows, 40, 24).at(-1), "Full 5h quotas: 1.8")
+  assert.equal(summaryLines(rows, 40, 24).at(-1)?.[0].text, "Full 5h quotas: 1.8")
   assert.deepEqual(summaryLines([rows[0]], 56, 24), [])
-  assert.equal(footerBadge([rows[0]]), "Codex · Work · 5h 20%")
+  assert.equal(footerBadge([rows[0]]).text, "Codex · Work · 5h 20%")
   const partial = [rows[0], { ...rows[1], stale: true }, { ...rows[2], state: "unavailable" },
     { ...rows[3], windows: [] }]
-  assert.equal(footerBadge(partial), "Codex · 5h 20% · 1/4 ready · Partial")
-  assert.match(summaryLines(partial, 56, 24).at(-1)!, /1 stale · 2 unavailable/)
-  assert.equal(footerBadge(partial.slice(1)), "Codex · Unavailable · 0/3 ready · Partial")
+  assert.equal(footerBadge(partial).text, "Codex · 5h 20% · 1/4 ready · Partial")
+  assert.match(summaryLines(partial, 56, 24).at(-1)![0].text, /1 stale · 2 unavailable/)
+  assert.equal(footerBadge(partial.slice(1)).text, "Codex · Unavailable · 0/3 ready · Partial")
 })
 
 test("next reset counts each account once in the earliest clock minute", () => {
@@ -109,7 +122,7 @@ test("unknown 5h quota is n/a in the menu and details and falls back to weekly i
   for (const readings of [[week], [week, { ...week, minutes: 300, remaining: null }]]) {
     const row = { ...account, windows: readings }
     assert.equal(badge(row), "Codex · Work · Weekly 84%")
-    assert.deepEqual(pickerQuota(row), { short: "—", weekly: "84%", credits: "1", window: "5h" })
+    assert.deepEqual(pickerQuota(row), { short: "—", weekly: "84%", shortColor: undefined, weeklyColor: "#6bd68b", credits: "1", window: "5h" })
     assert.equal(accountDetails(row).quota[0].remaining, "Unavailable")
   }
   assert.equal(badge({ ...account, windows: [] }), "Codex · Work")
@@ -125,9 +138,9 @@ test("account picker filters by label and distinguishes zero from unknown", () =
   assert.deepEqual(filterAccounts([account, other], " WORK "), [account, other])
   assert.deepEqual(filterAccounts([account, other], "side"), [other])
   assert.deepEqual(filterAccounts([account, other], "active"), [])
-  assert.deepEqual(pickerQuota(other), { short: "—", weekly: "0%", credits: "0", window: "5h" })
+  assert.deepEqual(pickerQuota(other), { short: "—", weekly: "0%", shortColor: undefined, weeklyColor: "#ef6666", credits: "0", window: "5h" })
   assert.equal(pickerQuota({ ...other, windows: [{ ...weekly, remaining: 0.2 }] }).weekly, "<1%")
-  assert.deepEqual(pickerQuota({ ...other, state: "reconnect" }), { short: "—", weekly: "—", credits: "—", window: "5h" })
+  assert.deepEqual(pickerQuota({ ...other, state: "reconnect" }), { short: "—", weekly: "—", shortColor: undefined, weeklyColor: undefined, credits: "—", window: "5h" })
 })
 
 test("compact account details distinguish exhausted and unavailable quota", () => {
@@ -146,8 +159,8 @@ test("compact account details distinguish exhausted and unavailable quota", () =
   assert.equal(view.credits, "Reset credits: 2")
   assert.match(view.expiry!, /^Next expires /)
   assert.deepEqual(view.quota, [
-    { name: "5h", remaining: "97% left", filled: "█".repeat(11), track: "░", reset: "Resets in 3h 17m" },
-    { name: "Weekly", remaining: "0% left", filled: "", track: "░".repeat(12), reset: "Reset time unavailable" },
+    { name: "5h", color: "#6bd68b", remaining: "97% left", filled: "█".repeat(11), track: "░", reset: "Resets in 3h 17m" },
+    { name: "Weekly", color: "#ef6666", remaining: "0% left", filled: "", track: "░".repeat(12), reset: "Reset time unavailable" },
   ])
   const unavailable = accountDetails({ ...account, active: false, windows: [{ ...weekly, remaining: null }] }, now)
   assert.equal(unavailable.title, "Work")

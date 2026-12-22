@@ -1,29 +1,39 @@
 import type { QuotaAccount, ResetWindow } from "../quota/rpc"
-import { quotaSummary, summaryBadge, quotaBadge, percentage, quotaWindows as windows, remaining as quotaRemaining, resetTime, resetSubtitle } from "../../rune/quota-display.js"
+import { quotaColor, badgeColor, quotaSummary, summaryBadge, quotaBadge, percentage, quotaWindows as windows, remaining as quotaRemaining, resetTime, resetSubtitle } from "../../rune/quota-display.js"
 
 export { quotaBadge as badge }
 
 export function footerBadge(accounts: readonly QuotaAccount[] | undefined) {
   const summary = quotaSummary(accounts)
-  return summary ? summaryBadge(summary) : quotaBadge(accounts?.find(account => account.active))
+  const active = accounts?.find(account => account.active)
+  return { text: summary ? summaryBadge(summary) : quotaBadge(active), color: badgeColor(summary, active) }
 }
 
-export function summaryLines(accounts: readonly QuotaAccount[] | undefined, width: number, height: number) {
+type Segment = { text: string; color?: string }
+export function summaryLines(accounts: readonly QuotaAccount[] | undefined, width: number, height: number): Segment[][] {
   const s = quotaSummary(accounts)
   if (!s || height < 13) return []
   const ready = `${s.ready}/${s.total} ready`
-  if (height < 17) return [`${ready} · 5h ${percentage(s.five)} · Weekly ${percentage(s.weekly)}`]
-  const meter = (label: string, value: number | null) => {
+  if (height < 17) return [[
+    { text: `${ready} · ` }, { text: `5h ${percentage(s.five)}`, color: quotaColor(s.five) },
+    { text: ` · Weekly ${percentage(s.weekly)}`, color: quotaColor(s.weekly) },
+  ]]
+  const meter = (label: string, value: number | null): Segment[] => {
     const { filled, track } = bar(value)
-    return `${label.padEnd(7)}${width >= 34 ? filled + track + " " : ""}${percentage(value).padStart(5)}`
+    const color = quotaColor(value)
+    const parts: Segment[] = [{ text: label.padEnd(7) }]
+    if (width >= 34) parts.push({ text: filled, color }, { text: track + " " })
+    parts.push({ text: percentage(value).padStart(5), color })
+    return parts
   }
+  const five = meter("5h", s.five)
+  if (width >= 46) five.push({ text: ` · ${s.equivalent} full quotas` })
   const lines = [
-    `${width >= 46 ? "All accounts · " : ""}${ready} · ${s.exhausted} exhausted`,
-    meter("5h", s.five) + (width >= 46 ? ` · ${s.equivalent} full quotas` : ""),
-    meter("Weekly", s.weekly),
+    [{ text: `${width >= 46 ? "All accounts · " : ""}${ready} · ${s.exhausted} exhausted` }],
+    five, meter("Weekly", s.weekly),
   ]
-  if (width < 46) lines.push(`Full 5h quotas: ${s.equivalent}`)
-  if (s.stale || s.unknown) lines.push(`${s.stale} stale · ${s.unknown} unavailable or incomplete`)
+  if (width < 46) lines.push([{ text: `Full 5h quotas: ${s.equivalent}` }])
+  if (s.stale || s.unknown) lines.push([{ text: `${s.stale} stale · ${s.unknown} unavailable or incomplete` }])
   return lines
 }
 
@@ -38,6 +48,8 @@ export function pickerQuota(account: QuotaAccount) {
   const { short, weekly, name } = windows(account)
   const percent = (w?: ResetWindow) => percentage(ready ? quotaRemaining(w) : null)
   return { short: percent(short), weekly: percent(weekly),
+    shortColor: ready ? quotaColor(quotaRemaining(short)) : undefined,
+    weeklyColor: ready ? quotaColor(quotaRemaining(weekly)) : undefined,
     credits: !ready || account.resetCredits == null ? "—" : String(account.resetCredits), window: name }
 }
 
@@ -56,7 +68,7 @@ function bar(remaining: number | null) {
 function quotaRow(name: string, w: ResetWindow | undefined, now: number) {
   const remaining = quotaRemaining(w)
   const time = resetTime(w?.reset, now)
-  return { name, remaining: remaining == null ? "Unavailable" : `${remaining}% left`,
+  return { name, color: quotaColor(remaining), remaining: remaining == null ? "Unavailable" : `${remaining}% left`,
     ...bar(remaining),
     reset: time.state === "unknown" ? (w ? "Reset time unavailable" : undefined)
       : time.state === "pending" ? `Resets in ${time.duration}` : "Reset time passed" }

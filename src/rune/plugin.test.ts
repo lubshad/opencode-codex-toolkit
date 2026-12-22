@@ -24,6 +24,7 @@ const account = (label: string, active: boolean) => ({
 type Call = [string, string, Record<string, unknown>, { server: string; directory: string }]
 const ok = (output: unknown) => ({ ok: true, json: { output } })
 type Node = {
+  color?: string; fill?: string; image?: string
   onPointerMove?: (event: { nx: number; ny: number; inside: boolean }) => void
   onHover?: (event: { entered: boolean }) => void
   key?: string; text?: string; label?: string; pin?: object; checked?: boolean; disabled?: boolean
@@ -32,6 +33,7 @@ type Node = {
 
 function mount(reply: (...call: Call) => unknown, request = async (...args: any[]): Promise<any> => ({ ok: false }),
   runFile?: (input: { action: string; stdin: string }) => { ok: boolean; stdout: string }) {
+  const images: string[] = [], released: string[] = []
   const calls: Call[] = []
   const jobs: Promise<unknown>[] = []
   const events = new Map<string, (...args: any[]) => any>()
@@ -60,7 +62,7 @@ function mount(reply: (...call: Call) => unknown, request = async (...args: any[
     surface: (props: Node) => props,
     select: (props: Node) => props, image: (props: Node) => props, icon: () => ({}), iconButton: (props: Node) => props, button: (props: Node) => props, field: (props: Node) => props,
     checkbox: (props: Node) => props,
-    text: (text: string) => ({ text }), col: container, row: container, box: container, divider: () => ({}),
+    text: (text: string, props: Node) => ({ ...props, text }), col: container, row: container, box: container, divider: () => ({}),
   }
   function load(name: string): unknown {
     if (name === "@opencode/plugin") return { defineWindow: (setup: unknown) => setup }
@@ -84,7 +86,7 @@ function mount(reply: (...call: Call) => unknown, request = async (...args: any[
   module.exports({
     services: {
       Store: { Value: (_name: string, value: string) => ({ Get: () => value, Set: (v: string) => { value = v }, Version: () => 0 }) },
-      Images: { FromSvg: () => "chart", Release() {} },
+      Images: { FromSvg: (svg: string) => `chart-${images.push(svg)}`, Release(id: string) { released.push(id) } },
       App: { Platform: "macos" },
       get Process() {
         requireCapability("process")
@@ -159,7 +161,7 @@ function mount(reply: (...call: Call) => unknown, request = async (...args: any[
   function flatten(node: Node): Node[] { return [node, ...(node.children ?? []).flatMap(flatten)] }
   function badge(compact = false) { return slot.render(view, { sessionId: session.id, active: true, compact }).children![0] }
   return {
-    calls, jobs, timers, urls, errors,
+    calls, jobs, timers, urls, errors, images, released,
     input(value: string) { text = value },
     dialog: () => dialogID ? flatten(dialogs.get(dialogID)!.render(view)) : undefined,
     dismiss() {
@@ -300,6 +302,34 @@ test("Codex Usage header exports only checked accounts in one backup", async () 
   expect(files).toEqual([["pick", ""], ["write", bundle], ["pick", ""]])
 })
 
+test("quota donuts reuse unchanged images, show empty and full rings, and release replaced graphics", async () => {
+  let five = 9
+  const app = mount(() => ok({ accounts: ["Work", "Other"].map((name, i) => ({
+    ...account(name, !i), windows: [
+      { minutes: 300, remaining: five, reset: null },
+      { minutes: 10080, remaining: 100, reset: null },
+    ],
+  })) }))
+  await app.jobs[0]
+  const nodes = app.nodes()
+  expect(nodes.filter(node => node.image)).toHaveLength(2)
+  expect(app.images[0]).toContain('<path stroke="#ef6666"')
+  expect(app.images[1]).toContain('r="45" stroke="#6bd68b"')
+  expect(nodes.find(node => node.text === "9% remaining")?.color).toBe("#ef6666")
+  expect(nodes.some(node => node.fill === "#ef6666")).toBe(true)
+  expect(app.badge().children?.[0].color).toBe("#ef6666")
+  app.nodes()
+  expect(app.images).toHaveLength(2)
+  five = 0
+  await app.trigger()
+  expect(app.nodes().find(node => node.text === "0%")?.color).toBe("#ef6666")
+  expect(app.images).toHaveLength(3)
+  expect(app.images[2]).not.toContain("<path")
+  expect(app.released).toEqual(["chart-1"])
+  await app.emit("dispose")
+  expect(app.released.sort()).toEqual(["chart-1", "chart-2", "chart-3"])
+})
+
 test("Rune opens Codex Usage and switches accounts through the routed server", async () => {
   const a = account("Work", true)
   const b = account("Personal", false)
@@ -311,7 +341,9 @@ test("Rune opens Codex Usage and switches accounts through the routed server", a
   await rune.jobs[0]
   expect(rune.badge().children?.map(node => node.text)).toEqual(["Codex · 5h 50% · 2/2 ready", "▾"])
   expect(rune.badge(true).children?.[0].text).toBe("Codex · 5h 50%")
-  expect(rune.nodes().map(node => node.text)).toEqual(expect.arrayContaining(["All accounts", "50%", "84%", "2/2", "1.0"]))
+  expect(rune.nodes().map(node => node.text)).toEqual(expect.arrayContaining([
+    "2 of 2 accounts ready", "50%", "84%", "1.0 full 5h quota remaining",
+  ]))
   expect(rune.slot()).toMatchObject({ at: "session.header", order: 9 })
   await rune.badge().onPress!()
   expect(rune.popover()).toMatchObject({ anchorKey: rune.badge().key, side: "bottom", align: "end" })
@@ -748,6 +780,7 @@ test("closed desktop badge picks up inactive quota changes from the scoped cache
   await app.emit("rpc.opencode-codex-toolkit.quota.updated", { serverId: "server-a", directory: "/a" })
   expect(app.calls.at(-1)?.[2]).toMatchObject({ cached: true, activeOnly: false })
   expect(app.badge().label).toContain("5h 10% · 1/2 ready")
+  expect(app.nodes().map(node => node.text)).toContain("1 of 2 accounts ready · 1 exhausted")
 })
 
 test("native popover uses automatic updates scoped to the routed server and directory", async () => {

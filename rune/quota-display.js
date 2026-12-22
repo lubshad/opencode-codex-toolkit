@@ -18,12 +18,26 @@ function quotaWindows(account) {
   }
 }
 
+function quotaColor(percent) {
+  if (!Number.isFinite(percent)) return undefined
+  return percent < 10 ? "#ef6666" : percent < 25 ? "#e5ac45" : "#6bd68b"
+}
+
+function badgeWindow(account) {
+  if (!account || account.state === "unavailable") return undefined
+  return account.windows.filter(window => remaining(window) !== null).sort((a, b) => a.minutes - b.minutes)[0]
+}
+
+function badgeColor(summary, account) {
+  return quotaColor(summary ? summary.five ?? summary.weekly : remaining(badgeWindow(account)))
+}
+
 /** @param {import("../src/quota/rpc").QuotaAccount | undefined} [account] @param {boolean} [compact] */
 function quotaBadge(account, compact = false) {
   if (!account) return "Codex Usage"
   const label = compact ? "Codex" : `Codex · ${account.label}`
   if (account.state === "unavailable") return `${label} · Unavailable`
-  const window = account.windows.filter(window => remaining(window) !== null).sort((a, b) => a.minutes - b.minutes)[0]
+  const window = badgeWindow(account)
   const badge = window ? `${label} · ${windowDuration(window.minutes)} ${remaining(window)}%` : label
   return account.stale ? `${badge} · Stale` : badge
 }
@@ -124,4 +138,4 @@ function resetSubtitle(accounts, now, format) {
   return `Next reset in ${time.duration} · ${format(reset, reset - now >= 86_400_000)} · ${count} account${count === 1 ? "" : "s"}`
 }
 
-module.exports = { quotaSummary, summaryBadge, percentage, quotaBadge, quotaWindows, remaining, resetTime, resetSubtitle }
+module.exports = { quotaColor, badgeColor, quotaSummary, summaryBadge, percentage, quotaBadge, quotaWindows, remaining, resetTime, resetSubtitle }

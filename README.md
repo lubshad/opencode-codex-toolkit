@@ -115,6 +115,8 @@ The sidebar reads Codex profile history at most once per saved browser sign-in p
 
 With multiple sign-ins, the desktop badge and terminal footer show the average usable 5h percentage and the number ready. Open **Codex Usage** for weekly averages, exhausted accounts, equivalent full 5h quotas, and how many accounts reset in the next reset minute. The summary covers all accounts even while filtering. With a single sign-in the badge keeps its name and shortest known window.
 
+Desktop shows 5h and weekly averages as two donut charts. Both desktop and terminal use green for 25% or more remaining, amber from 10% to under 25%, and red below 10%. Unknown readings stay neutral.
+
 Each account has equal weight. Both windows must have quota left to count as ready. An exhausted 5h or weekly window contributes zero usable 5h quota until all blocking limits reset. For example, 20%, 100%, 60% and 0% give **45%** on average and **1.8** full 5h quotas. These are estimates when plans differ. Stale and unavailable readings are excluded; **Partial** indicates missing data. The weekly average uses known weekly readings independently.
 
 During OpenAI runs, the plugin checks the active account every **60 seconds**, shortening to **30 seconds** at 25% remaining, **15 seconds** at 10%, and **5 seconds** at 1%. The most depleted window determines the interval. Inactive accounts, including healthy ones, are due every **15 minutes** during activity. An earlier expected reset brings the next check forward. Clients check once at the end of a run and stop polling when idle.
