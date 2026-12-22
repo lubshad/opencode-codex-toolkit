@@ -1,6 +1,6 @@
 const plugin = require("@opencode/plugin")
 const ui = require("@opencode/ui")
-const { quotaBadge, quotaWindows, remaining, resetTime, resetSubtitle } = require("./quota-display")
+const { quotaColor, badgeColor, quotaSummary, summaryBadge, percentage, quotaBadge, quotaWindows, remaining, resetTime, resetSubtitle } = require("./quota-display")
 const { quotaAccountCache, quotaRefresh, quotaPolling } = require("./quota-refresh")
 const { resetCreditAttempts, accountExportError } = require("./workflows")
 
@@ -24,16 +24,82 @@ function resetLabel(reset, now) {
   return `Resets in ${time.duration}`
 }
 
-function usageWindow(name, window, i18n, now) {
-  const percent = remaining(window)
+function usageMeter(name, percent, label, scheme) {
+  const color = quotaColor(percent, scheme)
   return ui.col({ w: "full", gap: 3 }, [
     ui.row({ w: "full", justify: "between", gap: 8 }, [
       ui.text(name, { size: 13, weight: "semibold" }),
-      ui.text(percent === null ? "Remaining unavailable" : `${percent}% remaining`, { size: 13 }),
+      ui.text(label, { size: 13, color }),
     ]),
     ...(percent !== null ? [ui.row({ w: "full", h: 8, fill: "surface-3" }, [
-      ui.box({ w: `${Math.max(0, Math.min(100, percent))}%`, h: 8, fill: "status-success" }, []),
+      ui.box({ w: `${Math.max(0, Math.min(100, percent))}%`, h: 8, fill: color }, []),
     ])] : []),
+  ])
+}
+
+function ringSvg(percent, color) {
+  const circle = '<circle cx="50" cy="50" r="45"'
+  let arc = ""
+  if (percent >= 100) arc = `${circle} stroke="${color}"/>`
+  else if (percent > 0) {
+    const angle = percent * Math.PI / 50
+    const x = 50 + 45 * Math.sin(angle), y = 50 - 45 * Math.cos(angle)
+    arc = `<path stroke="${color}" d="M 50 5 A 45 45 0 ${percent > 50 ? 1 : 0} 1 ${x} ${y}"/>`
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="304" height="304" viewBox="0 0 100 100" fill="none" stroke-width="9">${circle} stroke="#888888" stroke-opacity="0.28"/>${arc}</svg>`
+}
+
+function quotaRings(images) {
+  const cache = new Map()
+  function chart(name, percent, scheme) {
+    const color = quotaColor(percent, scheme)
+    let entry = cache.get(name)
+    if (!entry || entry.percent !== percent || entry.color !== color) {
+      if (entry?.image) images.Release(entry.image)
+      entry = { percent, color, image: images.FromSvg(ringSvg(percent, color)) }
+      cache.set(name, entry)
+    }
+    const size = 76
+    const pin = { left: 0, top: 0 }
+    return ui.col({ align: "center", grow: 1, gap: 7 }, [
+      ui.text(name, { size: 13, weight: "semibold" }),
+      ui.col({ w: size, h: size, align: "center", justify: "center" }, [
+        entry.image
+          ? ui.surface({ image: entry.image, pin, w: size, h: size, placeholder: "#00000000" })
+          : ui.box({ pin, w: size, h: size, radius: size, border: "border-base", borderWidth: 5 }, []),
+        ui.text(percentage(percent), { size: 16, weight: "semibold", color }),
+      ]),
+    ])
+  }
+  function dispose() {
+    for (const entry of cache.values()) if (entry.image) images.Release(entry.image)
+    cache.clear()
+  }
+  return { chart, dispose }
+}
+
+function summarySection(summary, subtitle, rings, scheme) {
+  const { ready, total, exhausted, stale, unknown, five, weekly, equivalent } = summary
+  const counts = [`${ready} of ${total} accounts ready`]
+  if (exhausted) counts.push(`${exhausted} exhausted`)
+  if (stale) counts.push(`${stale} stale`)
+  if (unknown) counts.push(`${unknown} unavailable or incomplete`)
+  const capacity = five === null ? "" : `${equivalent} full 5h ${equivalent === "1.0" ? "quota" : "quotas"} remaining`
+  return ui.col({ w: "full", align: "center", gap: 9 }, [
+    ui.row({ w: "full", gap: 12 }, [
+      rings.chart("5h remaining", five, scheme),
+      rings.chart("Weekly remaining", weekly, scheme),
+    ]),
+    ...(capacity ? [ui.text(capacity, { size: 13, weight: "semibold" })] : []),
+    ui.text(counts.join(" · "), { size: 13, wrap: true }),
+    ...(subtitle ? [ui.text(subtitle, { ...muted, size: 12 })] : []),
+  ])
+}
+
+function usageWindow(name, window, i18n, now, scheme) {
+  const percent = remaining(window)
+  return ui.col({ w: "full", gap: 3 }, [
+    usageMeter(name, percent, percent === null ? "Remaining unavailable" : `${percent}% remaining`, scheme),
     ui.text(resetLabel(window.reset, now), { size: 13 }),
     ...(window.reset == null ? [] : [ui.text(`Reset at ${i18n.Date(window.reset, "dateTime")}`, muted)]),
   ])
@@ -43,6 +109,12 @@ module.exports = plugin.defineWindow(ctx => {
   const { Sessions, Server, Popover, Dialog, Layout, System, I18n, Toast } = ctx.services
   const changed = ctx.CreateSignal()
   const redeemCredit = resetCreditAttempts(new Map(), () => System.RandomId())
+  let scheme = ctx.services.Theme.Current().scheme
+  ctx.services.Theme.Changed.Connect(theme => {
+    scheme = theme.scheme
+    changed.Fire()
+  })
+  const rings = quotaRings(ctx.services.Images)
   const accountCache = quotaAccountCache()
   let scope
   let disposed = false
@@ -62,9 +134,9 @@ module.exports = plugin.defineWindow(ctx => {
     return !disposed && scope === target
   }
 
-  async function refresh(target, { full = Popover.IsOpen("usage"), includeCreditExpiry = full, force = false } = {}) {
+  async function refresh(target, { includeCreditExpiry = Popover.IsOpen("usage"), force = false } = {}) {
     if (!target || !current(target) || !Server.IsLive()) return
-    await target.quotas.refresh({ activeOnly: !full, includeCreditExpiry, force })
+    await target.quotas.refresh({ includeCreditExpiry, force })
   }
 
   const { connect, replace, rename, remove, transfer, selectExport, close } = require("./accounts")(ctx, { current, rpc, refresh, changed })
@@ -112,7 +184,7 @@ module.exports = plugin.defineWindow(ctx => {
       target.runs.observed(1000)
       target.runs.start(target.id)
     }
-    task.spawn(() => refresh(target, { full: true, includeCreditExpiry: false }))
+    task.spawn(() => refresh(target, { includeCreditExpiry: false }))
   }
 
   function showPopover() {
@@ -175,7 +247,7 @@ module.exports = plugin.defineWindow(ctx => {
     } finally {
       try {
         const open = Popover.IsOpen("usage")
-        await refresh(target, { full: redeem || open, includeCreditExpiry: open, force: true })
+        await refresh(target, { includeCreditExpiry: open, force: true })
       } finally {
         target.pending = false
         if (current(target)) changed.Fire()
@@ -196,16 +268,18 @@ module.exports = plugin.defineWindow(ctx => {
       const expanded = Popover.IsOpen("usage")
       const version = JSON.stringify([session.serverId, session.id, changed.Version(), !!props.compact, expanded])
       return view.Memo(badgeKey, version, () => {
-        const text = quotaBadge(active, props.compact)
+        const rows = target ? target.accounts : accountCache.get(JSON.stringify([session.serverId, session.directory]))
+        const summary = quotaSummary(rows)
+        const text = summary ? summaryBadge(summary, props.compact) : quotaBadge(active, props.compact)
         // Rune assigns the slot root its own key; keep the anchor on a child.
         return ui.row({ shrink: true }, [ui.row({
-          key: badgeKey, label: `Show Codex usage: ${quotaBadge(active)}`, role: "button", focusable: true,
+          key: badgeKey, label: `Show Codex usage: ${summary ? summaryBadge(summary) : quotaBadge(active)}`, role: "button", focusable: true,
           h: 26, px: 6, gap: 4, align: "center", maxW: 300, shrink: true, radius: 4,
           fill: expanded ? "surface-hover" : undefined, hover: "surface-hover", onPress: () => {
             if (scope?.id === session.id && scope.serverId === session.serverId && scope.directory === session.directory)
               return toggle(scope)
           },
-        }, [ui.text(text, { size: 13, truncate: true, shrink: true }), ui.text("▾", { size: 10 })])])
+        }, [ui.text(text, { size: 13, color: badgeColor(summary, active, scheme), truncate: true, shrink: true }), ui.text("▾", { size: 10 })])])
       })
     },
   })
@@ -246,11 +320,8 @@ module.exports = plugin.defineWindow(ctx => {
         const subtitle = resetSubtitle(target.accounts, now, (reset, includeDate) =>
           I18n.Date(reset, includeDate ? "dateTime" : "time"))
         const children = [
-          ui.row({ w: "full", justify: "between", align: subtitle ? "start" : "center", gap: 6, raise: usageMenuOpen }, [
-            ui.col({ shrink: true, gap: 3 }, [
-              ui.text(title, { size: 14, weight: "semibold" }),
-              ...(subtitle ? [ui.text(subtitle, { ...muted, size: 12 })] : []),
-            ]),
+          ui.row({ w: "full", justify: "between", align: "center", gap: 6, raise: usageMenuOpen }, [
+            ui.text(title, { size: 14, weight: "semibold" }),
             ...(!empty ? [ui.row({ align: "center", raise: usageMenuOpen }, [
               ui.button({ key: "codex-expand", text: "↗", label: "Open token usage sidebar", size: "small",
                 variant: "ghost", onPress: () => {
@@ -269,6 +340,8 @@ module.exports = plugin.defineWindow(ctx => {
             ])] : []),
           ]),
         ]
+        const totals = quotaSummary(target.accounts)
+        if (totals) children.push(summarySection(totals, subtitle, rings, scheme))
         if (!live) {
           children.push(ui.text(target.accounts
             ? "Server disconnected. Showing last checked values."
@@ -316,8 +389,8 @@ module.exports = plugin.defineWindow(ctx => {
             ...(summary ? [ui.text(summary, muted)] : []),
           ]
           if (ready) {
-            if (short) details.push(usageWindow(`${name} window`, short, I18n, now))
-            details.push(weekly ? usageWindow("Weekly", weekly, I18n, now) : ui.text("Weekly limit unavailable", muted))
+            if (short) details.push(usageWindow(`${name} window`, short, I18n, now, scheme))
+            details.push(weekly ? usageWindow("Weekly", weekly, I18n, now, scheme) : ui.text("Weekly limit unavailable", muted))
             details.push(ui.row({ w: "full", justify: "between", align: "center", wrap: true, gap: 6, mt: 4 }, [
               ui.text(`Reset credits: ${account.resetCredits ?? "N/A"}`, { size: 13 }),
               ...(account.resetCredits > 0 ? [ui.button({
@@ -369,7 +442,7 @@ module.exports = plugin.defineWindow(ctx => {
   Server.OnEvent("rpc." + rpcID + ".updated").Connect(event => {
     if (!scope || scope.serverId !== event.serverId || !Server.IsLive()) return
     if (event.directory && scope.directory !== event.directory) return
-    return scope.quotas.changed(!Popover.IsOpen("usage"))
+    return scope.quotas.changed()
   })
   Server.OnEvent("credential.switched").Connect(event => {
     const data = event.data?.integrationID ? event.data : event.data?.data
@@ -383,6 +456,7 @@ module.exports = plugin.defineWindow(ctx => {
   Sessions.RoutedChanged.Connect(route)
   ctx.Disposing.Connect(() => {
     disposed = true
+    rings.dispose()
     close()
     scope?.runs.dispose()
     scope?.quotas.dispose()

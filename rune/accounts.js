@@ -61,7 +61,7 @@ module.exports = function accountActions(ctx, { current, rpc, refresh, changed }
     close()
     if (status === "complete") {
       Toast.Success(state.attempt.message())
-      return refresh(state.target, { full: true, force: true })
+      return refresh(state.target, { includeCreditExpiry: true, force: true })
     }
     Toast.Error("Sign-in did not complete. Try again.")
   }
@@ -174,7 +174,7 @@ module.exports = function accountActions(ctx, { current, rpc, refresh, changed }
     } finally {
       target.pending = false
       changed.Fire()
-      await refresh(target, { full: true, force: true })
+      await refresh(target, { includeCreditExpiry: true, force: true })
     }
   }
 

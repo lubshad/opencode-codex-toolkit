@@ -2,7 +2,7 @@ import type { Plugin } from "@opencode/plugin/tui"
 import type { InputRenderable, ScrollBoxRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, type Accessor } from "solid-js"
-import { filterAccounts, pickerQuota, usageSubtitle } from "./display"
+import { filterAccounts, pickerQuota, summaryLines, usageSubtitle } from "./display"
 import type { QuotaAccount } from "../quota/rpc"
 
 export const usageActions = ["Add account", "Import accounts", "Export all"] as const
@@ -27,9 +27,11 @@ export function pickAccount(ctx: Plugin.Context, accounts: Accessor<readonly Quo
       const [selectedID, setSelectedID] = createSignal(current)
       const index = createMemo(() => Math.max(0, rows().findIndex(row => row.id === selectedID())))
       const [scroll, setScroll] = createSignal<ScrollBoxRenderable>()
+      const summary = createMemo(() => summaryLines(accounts(), width(), size().height))
       const subtitle = createMemo(() => usageSubtitle(accounts()))
       const height = () => {
-        const reserved = (failed() && accounts() ? 11 : 10) + (subtitle() ? 1 : 0)
+        const reserved = (failed() && accounts() ? 11 : 10) + summary().length
+          + Math.min(2, summary().length) + (subtitle() ? 2 : 0)
         return Math.min(Math.max(1, rows().length), Math.max(1, size().height - reserved))
       }
       const emptyMessage = () => {
@@ -94,8 +96,13 @@ export function pickAccount(ctx: Plugin.Context, accounts: Accessor<readonly Quo
             <text flexGrow={1} minWidth={0} wrapMode="none" truncate fg={theme().text.base}><b>Codex Usage</b></text>
             <text flexShrink={0} fg={theme().text.base} onMouseUp={openActions}>⋯ Actions</text>
           </box>
+          <For each={summary()}>{(line, i) =>
+            <text marginTop={i() < 2 ? 1 : 0} fg={theme().text.base} wrapMode="none" truncate>
+              <For each={line}>{part => <span style={{ fg: part.muted ? theme().text.muted : part.color ?? theme().text.base }}>{part.text}</span>}</For>
+            </text>
+          }</For>
           <Show when={subtitle()}>{text =>
-            <text fg={theme().text.muted} wrapMode="none" truncate>{text()}</text>
+            <text marginBottom={1} fg={theme().text.muted} wrapMode="none" truncate>{text()}</text>
           }</Show>
           <input ref={el => { search = el }} value={query()} placeholder="Search accounts…"
             textColor={theme().text.base} focusedTextColor={theme().text.base}
@@ -123,7 +130,8 @@ export function pickAccount(ctx: Plugin.Context, accounts: Accessor<readonly Quo
                   const muted = () => selected() ? fg() : theme().text.muted
                   const label = account.state === "ready" ? account.label + (account.stale ? " · Stale" : "")
                     : `${account.label} · ${account.state === "reconnect" ? "Reconnect" : "Unavailable"}`
-                  const inline = `${quota.window} ${quota.short} · W ${quota.weekly} · ${quota.credits} cr`
+                  const shortColor = () => selected() ? fg() : quota.shortColor ?? fg()
+                  const weeklyColor = () => selected() ? fg() : quota.weeklyColor ?? fg()
                   return (
                     <box height={1} flexShrink={0} flexDirection="row"
                       backgroundColor={selected() ? theme().background.action.primary.focused : undefined}
@@ -134,12 +142,16 @@ export function pickAccount(ctx: Plugin.Context, accounts: Accessor<readonly Quo
                         <Show when={aligned()} fallback={
                           <>
                             <Show when={account.active}><text flexShrink={0} fg={muted()}>Active</text></Show>
-                            <Show when={width() >= 36}><text flexShrink={0} fg={muted()}>{inline}</text></Show>
+                            <Show when={width() >= 36}><text flexShrink={0} fg={muted()}>
+                              <span style={{ fg: shortColor() }}>{quota.window} {quota.short}</span>
+                              {" · "}<span style={{ fg: weeklyColor() }}>W {quota.weekly}</span>
+                              {` · ${quota.credits} cr`}
+                            </text></Show>
                           </>
                         }>
                           <text width={6} flexShrink={0} fg={muted()}>{account.active ? "Active" : ""}</text>
-                          <text width={columns.short} flexShrink={0} fg={fg()}>{quota.short.padStart(columns.short)}</text>
-                          <text width={columns.weekly} flexShrink={0} fg={fg()}>{quota.weekly.padStart(columns.weekly)}</text>
+                          <text width={columns.short} flexShrink={0} fg={shortColor()}>{quota.short.padStart(columns.short)}</text>
+                          <text width={columns.weekly} flexShrink={0} fg={weeklyColor()}>{quota.weekly.padStart(columns.weekly)}</text>
                           <text width={columns.credits} flexShrink={0} fg={fg()}>{quota.credits.padStart(columns.credits)}</text>
                         </Show>
                       </box>
