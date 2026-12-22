@@ -8,7 +8,7 @@ function remaining(window) {
   return Number.isFinite(window?.remaining) ? window.remaining : null
 }
 
-/** @param {import("../quota-rpc").QuotaAccount} account */
+/** @param {import("../src/quota/rpc").QuotaAccount} account */
 function quotaWindows(account) {
   const short = account.windows.filter(window => window.minutes < weeklyMinutes).sort((a, b) => a.minutes - b.minutes)[0]
   return {
@@ -18,7 +18,7 @@ function quotaWindows(account) {
   }
 }
 
-/** @param {import("../quota-rpc").QuotaAccount | undefined} [account] @param {boolean} [compact] */
+/** @param {import("../src/quota/rpc").QuotaAccount | undefined} [account] @param {boolean} [compact] */
 function quotaBadge(account, compact = false) {
   if (!account) return "Codex Usage"
   const label = compact ? "Codex" : `Codex · ${account.label}`
@@ -26,6 +26,53 @@ function quotaBadge(account, compact = false) {
   const window = account.windows.filter(window => remaining(window) !== null).sort((a, b) => a.minutes - b.minutes)[0]
   const badge = window ? `${label} · ${windowDuration(window.minutes)} ${remaining(window)}%` : label
   return account.stale ? `${badge} · Stale` : badge
+}
+
+/** @param {readonly import("../src/quota/rpc").QuotaAccount[] | undefined} accounts */
+function quotaSummary(accounts) {
+  if (!accounts || accounts.length < 2) return undefined
+  let ready = 0, exhausted = 0, stale = 0
+  let usable = 0, weeklyTotal = 0, weeklyCount = 0
+  for (const account of accounts) {
+    if (account.stale) {
+      stale++
+      continue
+    }
+    if (account.state !== "ready") continue
+    const five = remaining(account.windows.find(w => w.minutes === 300))
+    const weekly = remaining(account.windows.find(w => w.minutes === weeklyMinutes))
+    if (weekly !== null) {
+      weeklyTotal += weekly
+      weeklyCount++
+    }
+    // A single exhausted window blocks the account even if the other reading is missing.
+    if (weekly === 0 || five === 0) exhausted++
+    else if (five !== null && weekly !== null) {
+      ready++
+      usable += five
+    }
+  }
+  const known = ready + exhausted
+  return {
+    total: accounts.length, ready, exhausted, stale, unknown: accounts.length - known - stale,
+    five: known ? usable / known : null,
+    weekly: weeklyCount ? weeklyTotal / weeklyCount : null,
+    equivalent: !known ? "—" : usable > 0 && usable < 5 ? "<0.1" : (usable / 100).toFixed(1),
+  }
+}
+
+function percentage(value) {
+  if (value === null) return "—"
+  if (value > 0 && value < 1) return "<1%"
+  if (value > 99 && value < 100) return ">99%"
+  return `${Math.round(value)}%`
+}
+
+function summaryBadge(summary, compact = false) {
+  const { five, weekly, ready, total, unknown, stale } = summary
+  const quota = five !== null ? `5h ${percentage(five)}` : weekly !== null ? `Weekly ${percentage(weekly)}` : "Unavailable"
+  const status = `${ready}/${total} ready`
+  return `Codex · ${quota}${compact ? "" : ` · ${status}`}${unknown || stale ? " · Partial" : ""}`
 }
 
 function resetTime(reset, now) {
@@ -37,12 +84,12 @@ function resetTime(reset, now) {
     : hours > 0 ? `${hours}h ${minutes % 60}m` : `${minutes}m` }
 }
 
-/** @param {readonly import("../quota-rpc").QuotaAccount[] | undefined} accounts @param {number} [now] */
+/** @param {readonly import("../src/quota/rpc").QuotaAccount[] | undefined} accounts @param {number} [now] */
 function nextReset(accounts, now = Date.now()) {
   if (!accounts || accounts.length < 2) return undefined
-  let earliest = Infinity
+  let earliest = Infinity, count = 0
   for (const account of accounts) {
-    if (account.state !== "ready") continue
+    if (account.state !== "ready" || account.stale) continue
     let next = Infinity
     let blockedUntil = now
     for (const window of account.windows ?? []) {
@@ -51,22 +98,30 @@ function nextReset(accounts, now = Date.now()) {
       // A reset only helps once every exhausted window has cleared.
       if (remaining(window) === 0) blockedUntil = Math.max(blockedUntil, reset)
     }
-    earliest = Math.min(earliest, Math.max(next, blockedUntil))
+    const candidate = Math.max(next, blockedUntil)
+    if (!Number.isFinite(candidate)) continue
+    // Group resets by the clock minute displayed in the picker.
+    const minute = Math.floor(candidate / 60_000)
+    const first = Math.floor(earliest / 60_000)
+    if (minute < first) count = 1
+    else if (minute === first) count++
+    earliest = Math.min(earliest, candidate)
   }
-  return Number.isFinite(earliest) ? earliest : undefined
+  return Number.isFinite(earliest) ? { reset: earliest, count } : undefined
 }
 
 /**
- * @param {readonly import("../quota-rpc").QuotaAccount[] | undefined} accounts
+ * @param {readonly import("../src/quota/rpc").QuotaAccount[] | undefined} accounts
  * @param {number} now
  * @param {(reset: number, includeDate: boolean) => string} format
  */
 function resetSubtitle(accounts, now, format) {
-  const reset = nextReset(accounts, now)
-  if (reset == null) return undefined
+  const next = nextReset(accounts, now)
+  if (!next) return undefined
+  const { reset, count } = next
   const time = resetTime(reset, now)
   if (time.state !== "pending") return undefined
-  return `Next reset in ${time.duration} · ${format(reset, reset - now >= 86_400_000)}`
+  return `Next reset in ${time.duration} · ${format(reset, reset - now >= 86_400_000)} · ${count} account${count === 1 ? "" : "s"}`
 }
 
-module.exports = { quotaBadge, quotaWindows, remaining, resetTime, resetSubtitle }
+module.exports = { quotaSummary, summaryBadge, percentage, quotaBadge, quotaWindows, remaining, resetTime, resetSubtitle }

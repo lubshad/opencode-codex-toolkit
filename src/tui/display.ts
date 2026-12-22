@@ -1,7 +1,31 @@
 import type { QuotaAccount, ResetWindow } from "../quota/rpc"
-import { quotaWindows as windows, remaining as quotaRemaining, resetTime, resetSubtitle } from "../../rune/quota-display.js"
+import { quotaSummary, summaryBadge, quotaBadge, percentage, quotaWindows as windows, remaining as quotaRemaining, resetTime, resetSubtitle } from "../../rune/quota-display.js"
 
-export { quotaBadge as badge } from "../../rune/quota-display.js"
+export { quotaBadge as badge }
+
+export function footerBadge(accounts: readonly QuotaAccount[] | undefined) {
+  const summary = quotaSummary(accounts)
+  return summary ? summaryBadge(summary) : quotaBadge(accounts?.find(account => account.active))
+}
+
+export function summaryLines(accounts: readonly QuotaAccount[] | undefined, width: number, height: number) {
+  const s = quotaSummary(accounts)
+  if (!s || height < 13) return []
+  const ready = `${s.ready}/${s.total} ready`
+  if (height < 17) return [`${ready} · 5h ${percentage(s.five)} · Weekly ${percentage(s.weekly)}`]
+  const meter = (label: string, value: number | null) => {
+    const { filled, track } = bar(value)
+    return `${label.padEnd(7)}${width >= 34 ? filled + track + " " : ""}${percentage(value).padStart(5)}`
+  }
+  const lines = [
+    `${width >= 46 ? "All accounts · " : ""}${ready} · ${s.exhausted} exhausted`,
+    meter("5h", s.five) + (width >= 46 ? ` · ${s.equivalent} full quotas` : ""),
+    meter("Weekly", s.weekly),
+  ]
+  if (width < 46) lines.push(`Full 5h quotas: ${s.equivalent}`)
+  if (s.stale || s.unknown) lines.push(`${s.stale} stale · ${s.unknown} unavailable or incomplete`)
+  return lines
+}
 
 export function usageSubtitle(accounts: readonly QuotaAccount[] | undefined, now = Date.now()) {
   return resetSubtitle(accounts, now, (reset, includeDate) => includeDate
@@ -12,13 +36,7 @@ export function usageSubtitle(accounts: readonly QuotaAccount[] | undefined, now
 export function pickerQuota(account: QuotaAccount) {
   const ready = account.state === "ready"
   const { short, weekly, name } = windows(account)
-  const percent = (w?: ResetWindow) => {
-    const remaining = quotaRemaining(w)
-    if (!ready || remaining == null) return "—"
-    if (remaining > 0 && remaining < 1) return "<1%"
-    if (remaining > 99 && remaining < 100) return ">99%"
-    return `${Math.round(remaining)}%`
-  }
+  const percent = (w?: ResetWindow) => percentage(ready ? quotaRemaining(w) : null)
   return { short: percent(short), weekly: percent(weekly),
     credits: !ready || account.resetCredits == null ? "—" : String(account.resetCredits), window: name }
 }
@@ -28,14 +46,18 @@ export function filterAccounts(accounts: readonly QuotaAccount[], query: string)
   return accounts.filter(account => account.label.toLowerCase().includes(term))
 }
 
-function quotaRow(name: string, w: ResetWindow | undefined, now: number) {
-  const remaining = quotaRemaining(w)
+function bar(remaining: number | null) {
   const width = 12
   const cells = remaining == null || remaining <= 0 ? 0 : remaining >= 100 ? width
     : Math.max(1, Math.min(width - 1, Math.round(remaining * width / 100)))
+  return { filled: "█".repeat(cells), track: remaining == null ? "" : "░".repeat(width - cells) }
+}
+
+function quotaRow(name: string, w: ResetWindow | undefined, now: number) {
+  const remaining = quotaRemaining(w)
   const time = resetTime(w?.reset, now)
   return { name, remaining: remaining == null ? "Unavailable" : `${remaining}% left`,
-    filled: "█".repeat(cells), track: remaining == null ? "" : "░".repeat(width - cells),
+    ...bar(remaining),
     reset: time.state === "unknown" ? (w ? "Reset time unavailable" : undefined)
       : time.state === "pending" ? `Resets in ${time.duration}` : "Reset time passed" }
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import type { Plugin } from "@opencode/plugin/tui"
-import { accountDetails, actions, badge, filterAccounts, pickerQuota, usageSubtitle } from "./display"
+import { accountDetails, actions, badge, footerBadge, summaryLines, filterAccounts, pickerQuota, usageSubtitle } from "./display"
 import { accountActions } from "./actions"
 import type { QuotaAccount } from "../quota/rpc"
 import { quotaRefresh } from "../../rune/quota-refresh.js"
@@ -9,6 +9,37 @@ import { quotaRefresh } from "../../rune/quota-refresh.js"
 const weekly = { minutes: 10080, remaining: 0, reset: null, observed: 0, source: "Codex snapshot" as const }
 const account: QuotaAccount = { id: "one", identity: "original", label: "Work", active: true,
   state: "ready", description: "Team", windows: [weekly], resetCredits: 1 }
+
+test("the footer and unfiltered picker count weekly blocks as zero usable 5h quota", () => {
+  const rows = [[20, 52], [100, 84], [60, 64], [90, 0]].map(([five, week], i) => ({
+    ...account, id: String(i), active: i === 0, windows: [
+      { ...weekly, minutes: 300, remaining: five }, { ...weekly, remaining: week },
+    ],
+  }))
+  assert.equal(footerBadge(rows), "Codex · 5h 45% · 3/4 ready")
+  const lines = summaryLines(rows, 56, 24)
+  assert.match(lines[0], /3\/4 ready · 1 exhausted/)
+  assert.match(lines[1], /45% · 1.8 full quotas/)
+  assert.match(lines[2], /50%/)
+  assert.equal(summaryLines(rows, 40, 14).length, 1)
+  assert.equal(summaryLines(rows, 40, 24).at(-1), "Full 5h quotas: 1.8")
+  assert.deepEqual(summaryLines([rows[0]], 56, 24), [])
+  assert.equal(footerBadge([rows[0]]), "Codex · Work · 5h 20%")
+  const partial = [rows[0], { ...rows[1], stale: true }, { ...rows[2], state: "unavailable" },
+    { ...rows[3], windows: [] }]
+  assert.equal(footerBadge(partial), "Codex · 5h 20% · 1/4 ready · Partial")
+  assert.match(summaryLines(partial, 56, 24).at(-1)!, /1 stale · 2 unavailable/)
+  assert.equal(footerBadge(partial.slice(1)), "Codex · Unavailable · 0/3 ready · Partial")
+})
+
+test("next reset counts each account once in the earliest clock minute", () => {
+  const rows = [180_000, 122_000, 121_000, 60_000].map((reset, i) => ({
+    ...account, id: String(i), stale: i === 3, windows: [
+      { ...weekly, minutes: 300, remaining: 30, reset }, { ...weekly, remaining: 40, reset },
+    ],
+  }))
+  assert.match(usageSubtitle(rows, 0)!, / · 2 accounts$/)
+})
 
 test("quota badges choose a known short reading; an unavailable snapshot clears stale details", async () => {
   const hour = { ...weekly, minutes: 60, remaining: null }
@@ -192,9 +223,9 @@ test("usageSubtitle waits for all exhausted windows before counting an account r
       { ...weekly, reset: week === null ? null : now + week * min },
     ] }], now)
 
-  assert.equal(title(74, 6360, 18), `Next reset in 4d 10h · ${day}, ${localTime(reset.getTime())}`)
-  assert.equal(title(74, 6360), `Next reset in 4d 10h · ${day}, ${localTime(reset.getTime())}`)
-  assert.equal(title(74, 30), `Next reset in 1h 14m · ${localTime(now + 74 * min)}`)
+  assert.equal(title(74, 6360, 18), `Next reset in 4d 10h · ${day}, ${localTime(reset.getTime())} · 1 account`)
+  assert.equal(title(74, 6360), `Next reset in 4d 10h · ${day}, ${localTime(reset.getTime())} · 1 account`)
+  assert.equal(title(74, 30), `Next reset in 1h 14m · ${localTime(now + 74 * min)} · 1 account`)
   assert.equal(title(74, null), undefined)
 })
 
@@ -235,7 +266,7 @@ test("usageSubtitle shows the earliest pending reset only when multiple accounts
   assert.equal(usageSubtitle(undefined, now), undefined)
   assert.equal(usageSubtitle([], now), undefined)
   assert.equal(usageSubtitle([second], now), undefined)
-  assert.equal(usageSubtitle([first, second], now), `Next reset in 4h 43m · ${localTime(now + 283 * min)}`)
-  assert.equal(usageSubtitle([first, past, reconnect], now), `Next reset in 4h 51m · ${localTime(now + 291 * min)}`)
+  assert.equal(usageSubtitle([first, second], now), `Next reset in 4h 43m · ${localTime(now + 283 * min)} · 1 account`)
+  assert.equal(usageSubtitle([first, past, reconnect], now), `Next reset in 4h 51m · ${localTime(now + 291 * min)} · 1 account`)
   assert.equal(usageSubtitle([past, { ...account, windows: [weekly] }], now), undefined)
 })

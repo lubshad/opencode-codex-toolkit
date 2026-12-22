@@ -3,7 +3,7 @@ import { createMemo, createSignal, For, Show } from "solid-js"
 import { useTerminalDimensions } from "@opentui/solid"
 import type { ScrollBoxRenderable } from "@opentui/core"
 import { quotaRpc, type QuotaAccount, type QuotaStatus } from "../quota/rpc"
-import { accountDetails, actions, badge } from "./display"
+import { accountDetails, actions, footerBadge } from "./display"
 import { accountActions } from "./actions"
 import { pickAccount, usageActions } from "./picker"
 import { watchQuotaRuns } from "../quota/run-refresh"
@@ -102,7 +102,6 @@ export default Plugin.define({
     const lifetime = new AbortController()
     const { signal } = lifetime
     const perform = accountActions(ctx, signal)
-    const [active, setActive] = createSignal<QuotaAccount>()
     const [accounts, setAccounts] = createSignal<QuotaAccount[]>()
     const [loadError, setLoadError] = createSignal(false)
     let busy = false
@@ -112,19 +111,18 @@ export default Plugin.define({
       rpc.status(options,
         { signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]) }) as Promise<QuotaStatus>,
     snapshot => {
-      setActive(snapshot.active)
       setAccounts(snapshot.accounts?.toSorted((a, b) => Number(b.active) - Number(a.active)))
       setLoadError(snapshot.error)
       runs.observed(snapshot.refreshAfterMs)
     })
-    const refresh = async (force = false) => { await quotas.refreshBadge(force).catch(() => {}) }
+    const refresh = async (force = false) => { await quotas.refresh({ force }).catch(() => {}) }
     const runs = watchQuotaRuns(ctx.data, async () => { await quotas.refreshActivity() })
     const stopUpdates = rpc.events.on("updated", event => {
       if (ctx.location && event.location.directory !== ctx.location.directory) return
-      void quotas.changed(!busy)
+      void quotas.changed()
     })
     const stopFooter = ctx.ui.slot({ append: "prompt.footer.status",
-      render: () => <text fg={ctx.theme.text.base}>{badge(active())}</text> })
+      render: () => <text fg={ctx.theme.text.base}>{footerBadge(accounts())}</text> })
     const stopSwitch = ctx.data.on("credential.switched", e => { if (e.data.integrationID === "openai") void refresh(true) })
     refresh()
 

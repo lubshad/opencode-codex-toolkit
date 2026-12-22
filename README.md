@@ -60,7 +60,7 @@ A manual copy takes priority over the package. Move `<desktop data>/plugins/open
 | Feature | Where to use it | What it does |
 | --- | --- | --- |
 | [Terminal usage picker](#terminal-codex-usage) | `/codex` or command palette → **Codex Usage** | Search saved accounts, inspect quota bars, and manage accounts by keyboard. |
-| [Quota badge and account switching](#read-quota-and-switch-accounts) | Desktop session header | Shows the active sign-in, short and weekly quota windows when available, reset times, and reset-credit availability. Select another saved browser sign-in for the server. |
+| [Quota badge and account switching](#read-quota-and-switch-accounts) | Desktop session header | Shows combined availability, the active sign-in, short and weekly quota windows when available, reset times, and reset-credit availability. Select another saved browser sign-in for the server. |
 | [Browser sign-in and migration](#add-or-migrate-an-account) | **Codex Usage → ⋯ → Add account** or **Reconnect** | Adds a native OpenCode browser credential, supports a manual redirect for remote sign-in, and automatically replaces the selected sign-in only on a verified match. |
 | [Account management](#manage-saved-accounts) | An account’s **⋯** menu or TUI details | Renames a saved sign-in or removes it from the connected server after confirmation. |
 | [Manual quota reset](#redeem-a-reset-credit) | **Use a reset credit** | Redeems one available reset credit for the selected account after confirmation. |
@@ -82,7 +82,7 @@ The header menu has **Add account**, **Import accounts**, and **Export all**. An
 
 ## Terminal Codex Usage
 
-The prompt footer shows `Codex · Work · 5h 72%` for the active account. If the 5h reading is unavailable, it shows the weekly reading instead (for example, `Codex · Work · Weekly 84%`). If neither is known, it shows only `Codex · Work`. Open `/codex`, type to filter, and use **↑/↓** and **Enter** to inspect an account without switching. **Esc** returns to the picker, then to the prompt.
+With multiple accounts the footer shows `Codex · 5h 64% · 8/10 ready`. With a single account it shows `Codex · Work · 5h 72%`. If the 5h reading is unavailable, it shows the weekly reading instead (for example, `Codex · Work · Weekly 84%`). If neither is known, it shows only `Codex · Work`. Open `/codex`, type to filter, and use **↑/↓** and **Enter** to inspect an account without switching. **Esc** returns to the picker, then to the prompt.
 
 Details show 5h and weekly **remaining** bars, local reset times, last check, credits, and expiry when reported. An unknown 5h reading appears as `5h: n/a`. **PgUp/PgDn** scroll details in short terminals. Select a command with **↑/↓** and **Enter**: switch, export, reconnect, rename, remove, verify and replace an older sign-in, or redeem a credit, as applicable. Manual removal, manual replacement, and redemption require confirmation.
 
@@ -113,7 +113,11 @@ The sidebar reads Codex profile history at most once per saved browser sign-in p
 
 ## Read quota and switch accounts
 
-The Desktop badge and terminal footer show the active sign-in and its shortest known quota window. During OpenAI runs, the plugin checks the active account every **60 seconds**, shortening to **30 seconds** at 25% remaining, **15 seconds** at 10%, and **5 seconds** at 1%. The most depleted window determines the interval. Inactive accounts, including healthy ones, are due every **15 minutes** during activity. An earlier expected reset brings the next check forward. Clients check once at the end of a run and stop polling when idle.
+With multiple sign-ins, the desktop badge and terminal footer show the average usable 5h percentage and the number ready. Open **Codex Usage** for weekly averages, exhausted accounts, equivalent full 5h quotas, and how many accounts reset in the next reset minute. The summary covers all accounts even while filtering. With a single sign-in the badge keeps its name and shortest known window.
+
+Each account has equal weight. Both windows must have quota left to count as ready. An exhausted 5h or weekly window contributes zero usable 5h quota until all blocking limits reset. For example, 20%, 100%, 60% and 0% give **45%** on average and **1.8** full 5h quotas. These are estimates when plans differ. Stale and unavailable readings are excluded; **Partial** indicates missing data. The weekly average uses known weekly readings independently.
+
+During OpenAI runs, the plugin checks the active account every **60 seconds**, shortening to **30 seconds** at 25% remaining, **15 seconds** at 10%, and **5 seconds** at 1%. The most depleted window determines the interval. Inactive accounts, including healthy ones, are due every **15 minutes** during activity. An earlier expected reset brings the next check forward. Clients check once at the end of a run and stop polling when idle.
 
 Open **Codex Usage** or run `/codex` to check all accounts and credit details. Desktop refreshes automatically and offers **Retry** if the request fails. Press **Ctrl+R** in the terminal picker to bypass the quota cache. Last checked shows the most recent successful reading; a failed provider check is marked unavailable. The token usage sidebar has a separate daily reporting schedule.
 

@@ -303,11 +303,15 @@ test("Codex Usage header exports only checked accounts in one backup", async () 
 test("Rune opens Codex Usage and switches accounts through the routed server", async () => {
   const a = account("Work", true)
   const b = account("Personal", false)
+  for (const row of [a, b]) row.windows.push({ minutes: 10080, remaining: 84, reset: null })
+  b.windows[0].remaining = 28
   const rune = mount((_id, method, input) => method === "status"
     ? ok({ accounts: input.activeOnly ? [a] : [a, b] })
     : ok({}))
   await rune.jobs[0]
-  expect(rune.badge().children?.map(node => node.text)).toEqual(["Codex · Work · 5h 72%", "▾"])
+  expect(rune.badge().children?.map(node => node.text)).toEqual(["Codex · 5h 50% · 2/2 ready", "▾"])
+  expect(rune.badge(true).children?.[0].text).toBe("Codex · 5h 50%")
+  expect(rune.nodes().map(node => node.text)).toEqual(expect.arrayContaining(["All accounts", "50%", "84%", "2/2", "1.0"]))
   expect(rune.slot()).toMatchObject({ at: "session.header", order: 9 })
   await rune.badge().onPress!()
   expect(rune.popover()).toMatchObject({ anchorKey: rune.badge().key, side: "bottom", align: "end" })
@@ -711,7 +715,7 @@ test("Rune popover shows closest next reset with local time when multiple accoun
   rows = [a, b]
   await rune.trigger()
   expect(rune.nodes().map(node => node.text)).toContain("Codex Usage")
-  expect(rune.nodes().map(node => node.text)).toContain(`Next reset in 4h 43m · time:${now + 283 * min}`)
+  expect(rune.nodes().map(node => node.text)).toContain(`Next reset in 4h 43m · time:${now + 283 * min} · 1 account`)
 
   rows = [
     { ...a, windows: [
@@ -724,11 +728,26 @@ test("Rune popover shows closest next reset with local time when multiple accoun
     ] },
   ]
   await rune.trigger()
-  expect(rune.nodes().map(node => node.text)).toContain(`Next reset in 1h 17m · time:${now + 77 * min}`)
+  expect(rune.nodes().map(node => node.text)).toContain(`Next reset in 1h 17m · time:${now + 77 * min} · 1 account`)
 
   rows = [a, b].map(row => ({ ...row, windows: [{ minutes: 300, remaining: 0, reset: now + 1440 * min }] }))
   await rune.trigger()
-  expect(rune.nodes().map(node => node.text)).toContain(`Next reset in 1d 0h · dateTime:${now + 1440 * min}`)
+  expect(rune.nodes().map(node => node.text)).toContain(`Next reset in 1d 0h · dateTime:${now + 1440 * min} · 2 accounts`)
+})
+
+test("closed desktop badge picks up inactive quota changes from the scoped cache", async () => {
+  let other = 100
+  const app = mount(() => ok({ accounts: [20, other].map((remaining, i) => ({
+    ...account(String(i), !i), windows: [
+      { minutes: 300, remaining, reset: null }, { minutes: 10080, remaining: 90, reset: null },
+    ],
+  })) }))
+  await app.jobs[0]
+  expect(app.badge().label).toContain("5h 60% · 2/2 ready")
+  other = 0
+  await app.emit("rpc.opencode-codex-toolkit.quota.updated", { serverId: "server-a", directory: "/a" })
+  expect(app.calls.at(-1)?.[2]).toMatchObject({ cached: true, activeOnly: false })
+  expect(app.badge().label).toContain("5h 10% · 1/2 ready")
 })
 
 test("native popover uses automatic updates scoped to the routed server and directory", async () => {
