@@ -87,6 +87,7 @@ function mount(reply: (...call: Call) => unknown, request = async (...args: any[
     services: {
       Store: { Value: (_name: string, value: string) => ({ Get: () => value, Set: (v: string) => { value = v }, Version: () => 0 }) },
       Images: { FromSvg: (svg: string) => `chart-${images.push(svg)}`, Release(id: string) { released.push(id) } },
+      Theme: { Current: () => ({ scheme: "dark" }), Changed: signal("theme") },
       App: { Platform: "macos" },
       get Process() {
         requireCapability("process")
@@ -300,6 +301,30 @@ test("Codex Usage header exports only checked accounts in one backup", async () 
   await checkbox("Export")!.onPress!()
   expect(rune.errors.at(-1)).toContain("exceed the backup size limit")
   expect(files).toEqual([["pick", ""], ["write", bundle], ["pick", ""]])
+})
+
+test("light mode recolors quota without fetching accounts again", async () => {
+  const app = mount(() => ok({ accounts: ["Work", "Other"].map((name, i) => ({
+    ...account(name, !i), windows: [
+      { minutes: 300, remaining: i ? 30 : 0, reset: null },
+      { minutes: 10080, remaining: 72, reset: null },
+    ],
+  })) }))
+  await app.jobs[0]
+  app.nodes()
+  const reads = app.calls.length
+  app.emit("theme", { scheme: "light" })
+  const nodes = app.nodes()
+  expect(app.badge().children?.[0].color).toBe("#905800")
+  expect(nodes.find(node => node.text === "0% remaining")?.color).toBe("#ba2c36")
+  expect(nodes.find(node => node.text === "72%")?.color).toBe("#14713d")
+  expect(nodes.some(node => node.fill === "#14713d")).toBe(true)
+  expect(app.images[2]).toContain('stroke="#905800"')
+  expect(app.images[3]).toContain('stroke="#14713d"')
+  expect(app.released).toEqual(["chart-1", "chart-2"])
+  app.emit("theme", { scheme: "dark" })
+  expect(app.badge().children?.[0].color).toBe("#e5ac45")
+  expect(app.calls).toHaveLength(reads)
 })
 
 test("quota donuts reuse unchanged images, show empty and full rings, and release replaced graphics", async () => {

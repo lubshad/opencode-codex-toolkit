@@ -24,14 +24,15 @@ function resetLabel(reset, now) {
   return `Resets in ${time.duration}`
 }
 
-function usageMeter(name, percent, label) {
+function usageMeter(name, percent, label, scheme) {
+  const color = quotaColor(percent, scheme)
   return ui.col({ w: "full", gap: 3 }, [
     ui.row({ w: "full", justify: "between", gap: 8 }, [
       ui.text(name, { size: 13, weight: "semibold" }),
-      ui.text(label, { size: 13, color: quotaColor(percent) }),
+      ui.text(label, { size: 13, color }),
     ]),
     ...(percent !== null ? [ui.row({ w: "full", h: 8, fill: "surface-3" }, [
-      ui.box({ w: `${Math.max(0, Math.min(100, percent))}%`, h: 8, fill: quotaColor(percent) }, []),
+      ui.box({ w: `${Math.max(0, Math.min(100, percent))}%`, h: 8, fill: color }, []),
     ])] : []),
   ])
 }
@@ -50,12 +51,12 @@ function ringSvg(percent, color) {
 
 function quotaRings(images) {
   const cache = new Map()
-  function chart(name, percent) {
-    const color = quotaColor(percent)
+  function chart(name, percent, scheme) {
+    const color = quotaColor(percent, scheme)
     let entry = cache.get(name)
-    if (!entry || entry.percent !== percent) {
+    if (!entry || entry.percent !== percent || entry.color !== color) {
       if (entry?.image) images.Release(entry.image)
-      entry = { percent, image: images.FromSvg(ringSvg(percent, color)) }
+      entry = { percent, color, image: images.FromSvg(ringSvg(percent, color)) }
       cache.set(name, entry)
     }
     const size = 76
@@ -77,7 +78,7 @@ function quotaRings(images) {
   return { chart, dispose }
 }
 
-function summarySection(summary, subtitle, rings) {
+function summarySection(summary, subtitle, rings, scheme) {
   const { ready, total, exhausted, stale, unknown, five, weekly, equivalent } = summary
   const counts = [`${ready} of ${total} accounts ready`]
   if (exhausted) counts.push(`${exhausted} exhausted`)
@@ -86,8 +87,8 @@ function summarySection(summary, subtitle, rings) {
   const capacity = five === null ? "" : `${equivalent} full 5h ${equivalent === "1.0" ? "quota" : "quotas"} remaining`
   return ui.col({ w: "full", align: "center", gap: 9 }, [
     ui.row({ w: "full", gap: 12 }, [
-      rings.chart("5h remaining", five),
-      rings.chart("Weekly remaining", weekly),
+      rings.chart("5h remaining", five, scheme),
+      rings.chart("Weekly remaining", weekly, scheme),
     ]),
     ...(capacity ? [ui.text(capacity, { size: 13, weight: "semibold" })] : []),
     ui.text(counts.join(" · "), { size: 13, wrap: true }),
@@ -95,10 +96,10 @@ function summarySection(summary, subtitle, rings) {
   ])
 }
 
-function usageWindow(name, window, i18n, now) {
+function usageWindow(name, window, i18n, now, scheme) {
   const percent = remaining(window)
   return ui.col({ w: "full", gap: 3 }, [
-    usageMeter(name, percent, percent === null ? "Remaining unavailable" : `${percent}% remaining`),
+    usageMeter(name, percent, percent === null ? "Remaining unavailable" : `${percent}% remaining`, scheme),
     ui.text(resetLabel(window.reset, now), { size: 13 }),
     ...(window.reset == null ? [] : [ui.text(`Reset at ${i18n.Date(window.reset, "dateTime")}`, muted)]),
   ])
@@ -108,6 +109,11 @@ module.exports = plugin.defineWindow(ctx => {
   const { Sessions, Server, Popover, Dialog, Layout, System, I18n, Toast } = ctx.services
   const changed = ctx.CreateSignal()
   const redeemCredit = resetCreditAttempts(new Map(), () => System.RandomId())
+  let scheme = ctx.services.Theme.Current().scheme
+  ctx.services.Theme.Changed.Connect(theme => {
+    scheme = theme.scheme
+    changed.Fire()
+  })
   const rings = quotaRings(ctx.services.Images)
   const accountCache = quotaAccountCache()
   let scope
@@ -273,7 +279,7 @@ module.exports = plugin.defineWindow(ctx => {
             if (scope?.id === session.id && scope.serverId === session.serverId && scope.directory === session.directory)
               return toggle(scope)
           },
-        }, [ui.text(text, { size: 13, color: badgeColor(summary, active), truncate: true, shrink: true }), ui.text("▾", { size: 10 })])])
+        }, [ui.text(text, { size: 13, color: badgeColor(summary, active, scheme), truncate: true, shrink: true }), ui.text("▾", { size: 10 })])])
       })
     },
   })
@@ -335,7 +341,7 @@ module.exports = plugin.defineWindow(ctx => {
           ]),
         ]
         const totals = quotaSummary(target.accounts)
-        if (totals) children.push(summarySection(totals, subtitle, rings))
+        if (totals) children.push(summarySection(totals, subtitle, rings, scheme))
         if (!live) {
           children.push(ui.text(target.accounts
             ? "Server disconnected. Showing last checked values."
@@ -383,8 +389,8 @@ module.exports = plugin.defineWindow(ctx => {
             ...(summary ? [ui.text(summary, muted)] : []),
           ]
           if (ready) {
-            if (short) details.push(usageWindow(`${name} window`, short, I18n, now))
-            details.push(weekly ? usageWindow("Weekly", weekly, I18n, now) : ui.text("Weekly limit unavailable", muted))
+            if (short) details.push(usageWindow(`${name} window`, short, I18n, now, scheme))
+            details.push(weekly ? usageWindow("Weekly", weekly, I18n, now, scheme) : ui.text("Weekly limit unavailable", muted))
             details.push(ui.row({ w: "full", justify: "between", align: "center", wrap: true, gap: 6, mt: 4 }, [
               ui.text(`Reset credits: ${account.resetCredits ?? "N/A"}`, { size: 13 }),
               ...(account.resetCredits > 0 ? [ui.button({

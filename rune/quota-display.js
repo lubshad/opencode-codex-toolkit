@@ -18,9 +18,12 @@ function quotaWindows(account) {
   }
 }
 
-function quotaColor(percent) {
+function quotaColor(percent, scheme = "dark") {
   if (!Number.isFinite(percent)) return undefined
-  return percent < 10 ? "#ef6666" : percent < 25 ? "#e5ac45" : "#6bd68b"
+  const light = scheme === "light"
+  if (percent < 10) return light ? "#ba2c36" : "#ef6666"
+  if (percent < 25) return light ? "#905800" : "#e5ac45"
+  return light ? "#14713d" : "#6bd68b"
 }
 
 function badgeWindow(account) {
@@ -28,8 +31,8 @@ function badgeWindow(account) {
   return account.windows.filter(window => remaining(window) !== null).sort((a, b) => a.minutes - b.minutes)[0]
 }
 
-function badgeColor(summary, account) {
-  return quotaColor(summary ? summary.five ?? summary.weekly : remaining(badgeWindow(account)))
+function badgeColor(summary, account, scheme = "dark") {
+  return quotaColor(summary ? summary.five ?? summary.weekly : remaining(badgeWindow(account)), scheme)
 }
 
 /** @param {import("../src/quota/rpc").QuotaAccount | undefined} [account] @param {boolean} [compact] */
