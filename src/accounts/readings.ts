@@ -104,6 +104,14 @@ export function accountReadings(storage: Plugin.Context["storage"], clock = () =
 
   return {
     history, recoveryCandidates, recordWarm,
+    recordUse(id: string, accountID: string) {
+      const at = clock()
+      return run(id, () => storage.set(`last-use/${id}`, { accountID, at }))
+    },
+    async lastUse(id: string, accountID: string) {
+      const saved = await storage.get(`last-use/${id}`) as { accountID: string; at: number } | undefined
+      return saved?.accountID === accountID ? saved.at : 0
+    },
     onChange: usage.onChange,
     lastChecked: (id: string) => usage.current(id)?.observed,
     due(id: string, active: boolean) {
@@ -198,6 +206,7 @@ export function accountReadings(storage: Plugin.Context["storage"], clock = () =
       usage.invalidate(id)
       workspaceNames.delete(id)
       await storage.remove(`warm/${id}`)
+      await storage.remove(`last-use/${id}`)
       await history.remove(id)
       try { await expiry.clear(id) }
       finally { await storage.remove(`quota/${id}`) }

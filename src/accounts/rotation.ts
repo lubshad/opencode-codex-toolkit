@@ -77,21 +77,29 @@ function compareQuota({ priority: a }: Candidate, { priority: b }: Candidate) {
   return a.tier - b.tier || compareWindow(a.first, b.first) || compareWindow(a.second, b.second)
 }
 
-async function rankCandidates(candidates: Candidate[], history: AccountReadings["history"], now: number) {
+type RotationReadings = Pick<AccountReadings, "recordCap" | "rotation" | "history" | "recordUse" | "lastUse">
+
+async function rankCandidates(candidates: Candidate[], readings: RotationReadings, now: number) {
   candidates.sort(compareQuota)
   for (let start = 0; start < candidates.length;) {
     let end = start + 1
     while (end < candidates.length && compareQuota(candidates[start], candidates[end]) === 0) end++
     if (end > start + 1) {
       const group = candidates.slice(start, end)
-      const totals = await Promise.all(group.map(({ account, accountID }) =>
-        history.cachedMonth(account.id, accountID, now).catch(() => undefined)))
-      // Keep connection order for the entire tie if reports aren't comparable.
-      if (totals.every(total => total !== undefined)) {
-        const ranked = group.map((candidate, i) => ({ candidate, tokens: totals[i] }))
-        ranked.sort((a, b) => a.tokens - b.tokens)
-        candidates.splice(start, group.length, ...ranked.map(row => row.candidate))
-      }
+      const ranked = await Promise.all(group.map(async candidate => {
+        const { account, accountID } = candidate
+        const [tokens, lastUse] = await Promise.all([
+          readings.history.cachedMonth(account.id, accountID, now).catch(() => undefined),
+          readings.lastUse(account.id, accountID).catch(() => undefined),
+        ])
+        return { candidate, tokens, lastUse }
+      }))
+      // Skip an incomplete comparison for the whole group to keep sorting transitive.
+      const compareTokens = ranked.every(row => row.tokens !== undefined)
+      const compareUse = ranked.every(row => row.lastUse !== undefined)
+      ranked.sort((a, b) => (compareTokens ? a.tokens! - b.tokens! : 0) ||
+        (compareUse ? a.lastUse! - b.lastUse! : 0))
+      candidates.splice(start, group.length, ...ranked.map(row => row.candidate))
     }
     start = end
   }
@@ -99,7 +107,7 @@ async function rankCandidates(candidates: Candidate[], history: AccountReadings[
 
 export async function setupAccountRotation(
   ctx: Plugin.Context,
-  readings: Pick<AccountReadings, "recordCap" | "rotation" | "history">,
+  readings: RotationReadings,
 ) {
   const requests = new WeakMap<Request, string>()
   const sockets = new Map<string, string>()
@@ -146,7 +154,7 @@ export async function setupAccountRotation(
       }
       if (account.id !== id && !unavailable) candidates.push({ account, accountID: check.accountID, priority: quotaPriority(windows) })
     }
-    await rankCandidates(candidates, readings.history, now)
+    await rankCandidates(candidates, readings, now)
     for (const { account } of candidates) {
       const credential = await ctx.integration.connection.resolve(account).catch(() => undefined)
       if (credential?.type !== "oauth" || credential.methodID !== legacyMethod) continue
@@ -171,6 +179,7 @@ export async function setupAccountRotation(
     const credential = await ctx.integration.connection.resolve(active)
     if (credential?.type !== "oauth" || credential.methodID !== legacyMethod) return
     if (headers.get("authorization") !== `Bearer ${credential.access}`) return
+    await readings.recordUse(active.id, legacyLogin(credential)?.accountID ?? "").catch(() => {})
     return active.id
   }
 

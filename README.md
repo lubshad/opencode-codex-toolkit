@@ -151,7 +151,7 @@ Rotation skips accounts with a known exhausted window and cools down a capped ac
 
 Within each group, rotation compares each account’s earliest resetting window first. Earlier resets win, then higher remaining percentages. Ties use the same comparison for the other window. Weekly resets are rounded down to the start of the local hour and five-hour resets to the start of the minute. Cooldown deadlines retain their exact times.
 
-If both windows tie, rotation favors the lowest current-month token total when all tied accounts have current-month data cached from a successful history refresh today. Otherwise, or if totals tie, connection order decides. Rotation never fetches token history from the network.
+If both windows tie, rotation favors the lowest current-month token total when all tied accounts have current-month data cached from a successful history refresh today. Otherwise, or if totals tie, the least recently used account wins. The plugin records use locally at each verified Codex HTTP request or WebSocket handshake. Accounts without recorded use go first. Equal timestamps fall back to connection order. Rotation never fetches token history from the network.
 
 If OpenAI restores quota early, a fresh Codex Usage reading clears the cooldown when the provider confirms included usage is allowed and all reported windows have capacity. Automatic cooldown checks run at most once every 15 minutes per blocked account during activity, or when its reset is due. Failed checks leave the cooldown in place. There is no background polling timer for recovery.
 

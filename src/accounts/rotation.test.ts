@@ -43,6 +43,8 @@ async function setup(quota?: Record<string, ResetWindow[]>, methods: Record<stri
   } as unknown as Plugin.Context, {
     recordCap: reads.recordCap,
     history: reads.history,
+    recordUse: reads.recordUse,
+    lastUse: reads.lastUse,
     async rotation(id, now, resolve) {
       if (quota?.[id]) await resolve?.()
       const reading = await reads.rotation(id, now, storage.has(`quota/${id}`) ? resolve : undefined)
@@ -97,7 +99,7 @@ for (const transport of ["HTTP", "WebSocket"]) {
       await hooks["experimental.ws.receive"](event)
       assert.equal(JSON.parse(event.frame).status, 503)
     }
-    assert.deepEqual([...storage.keys()], ["quota/first"])
+    assert.deepEqual([...storage.keys()], ["last-use/first", "quota/first"])
     assert.equal(storage.get("quota/first").known, true)
     assert.equal((await request()).request.headers.get("authorization"), "Bearer third")
   })
@@ -111,7 +113,7 @@ test("a late cap leaves an incompatible newer selection alone", async () => {
   const event = { ...original, response }
   await hooks["http.response"](event)
   assert.equal(event.response, response)
-  assert.deepEqual([...storage.keys()], ["quota/first"])
+  assert.deepEqual([...storage.keys()], ["last-use/first", "quota/first"])
   assert.equal((await request()).request.url, "https://api.openai.com/v1/responses")
 })
 
@@ -152,7 +154,7 @@ test("rotates on an early legacy WebSocket cap but ignores errors after tool wor
   await hooks["experimental.ws.handshake"](handshake)
   await receive({ type: "response.output_item.added", item: { type: "function_call" } })
   assert.deepEqual(await receive(cap), cap)
-  assert.equal(storage.size, 0)
+  assert.deepEqual([...storage.keys()], ["last-use/first"])
   await hooks["experimental.ws.handshake"](handshake)
   await receive({ type: "response.created" })
   assert.equal((await receive(cap)).status, 503)
@@ -257,6 +259,7 @@ for (const scenario of ["lower", "missing", "stale", "mismatched", "equal", "pre
     const windows = [timedWindow(100, 7, 0, 0), weekly(84, 8, 0, 0)]
     const { fail, request, storage } = await setup({ second: windows, third: windows })
     const today = new Date().toLocaleDateString("sv-SE")
+    storage.set("last-use/third", { accountID: "ws-third", at: Date.now() })
     storage.set("history/second", { accountID: "ws-second", updated: today, days: { [today]: 50 } })
     if (scenario !== "missing") storage.set("history/third", {
       accountID: scenario === "mismatched" ? "other" : "ws-third",
@@ -269,13 +272,38 @@ for (const scenario of ["lower", "missing", "stale", "mismatched", "equal", "pre
   })
 }
 
+for (const scenario of ["equal totals", "missing history", "never used", "different workspace"]) {
+  test(`least recently used wins with ${scenario}`, async ({ mock }) => {
+    const { fail, request, select, storage } = await setup({ second: [], third: [] })
+    let now = Date.now()
+    mock.method(Date, "now", () => now)
+    const today = new Date(now).toLocaleDateString("sv-SE")
+    if (scenario === "equal totals") {
+      for (const id of ["second", "third"]) {
+        storage.set(`history/${id}`, { accountID: `ws-${id}`, updated: today, days: { [today]: 50 } })
+      }
+    }
+    if (scenario !== "never used") {
+      select("third")
+      await request()
+    }
+    now += 1000
+    select("second")
+    await request()
+    if (scenario === "different workspace") storage.set("last-use/third", { accountID: "other", at: now + 1000 })
+    select("first")
+    await fail(Response.json({ error: { code: "usage_limit_reached" } }, { status: 429 }))
+    assert.equal((await request()).request.headers.get("authorization"), "Bearer third")
+  })
+}
+
 test("does not rotate on a generic HTTP 429", async () => {
   const { fail, request, storage } = await setup()
   const body = JSON.stringify({ error: { code: "rate_limit_exceeded" } })
   const result = await fail(new Response(body, { status: 429 }))
   assert.equal(result.status, 429)
   assert.equal(result.responseBody, body)
-  assert.equal(storage.size, 0)
+  assert.deepEqual([...storage.keys()], ["last-use/first"])
   assert.equal((await request()).request.headers.get("authorization"), "Bearer first")
 })
 
@@ -310,7 +338,7 @@ test("delivers the first output without waiting for completion or replaying a la
   source.enqueue(new TextEncoder().encode(cap))
   source.close()
   assert.equal(new TextDecoder().decode((await reader.read()).value), cap)
-  assert.equal(storage.size, 0)
+  assert.deepEqual([...storage.keys()], ["last-use/first"])
 })
 
 test("rotation respects a provider denial and selects an early recovery on the next due check", async ({ mock }) => {
