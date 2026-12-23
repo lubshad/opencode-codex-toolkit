@@ -19,9 +19,13 @@
 
 ![Codex Usage sidebar in OpenCode Dev with a monthly token breakdown, daily charts and estimated costs for six sample accounts.](https://raw.githubusercontent.com/lubshad/opencode-codex-toolkit/main/docs/images/codex-usage-sidebar.png)
 
-**Codex Usage popover** · Remaining quota, reset times and reset credits for two sample accounts.
+**Desktop badge and popover** · The session header shows combined 5-hour availability and how many accounts are ready. Open the popover for weekly availability, the next reset and individual account details.
 
-![Codex Usage popover showing Studio as the active account with 50% of its 5-hour quota remaining and Personal with two reset credits.](https://raw.githubusercontent.com/lubshad/opencode-codex-toolkit/main/docs/images/codex-usage-popover.png)
+<img src="https://raw.githubusercontent.com/lubshad/opencode-codex-toolkit/main/docs/images/codex-usage-popover.png" width="448" alt="Desktop preview with sample accounts: 7 of 8 ready, 86% of 5-hour quota and 54% of weekly quota remaining. Studio is active.">
+
+**Terminal account picker** · Run `/codex` to search accounts, compare quotas and reset credits, or open account actions.
+
+<img src="https://raw.githubusercontent.com/lubshad/opencode-codex-toolkit/main/docs/images/codex-usage-tui.png" width="528" alt="Terminal preview of eight sample accounts with Studio selected, Archive exhausted and keyboard shortcuts for details, actions and refresh.">
 
 ## Install from npm
 
