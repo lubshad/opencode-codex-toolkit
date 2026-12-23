@@ -82,6 +82,7 @@ function mount(reply: (...call: Call) => unknown, request = async (...args: any[
   const dialogs = new Map<string, DialogSpec>()
   const urls: string[] = []
   const errors: string[] = []
+  const notices: string[] = []
   let text = ""
   module.exports({
     services: {
@@ -147,7 +148,8 @@ function mount(reply: (...call: Call) => unknown, request = async (...args: any[
         PromptAsync: (options: { initial: string }) => prompt(options),
       },
       System: { OpenExternal: (url: string) => urls.push(url), RandomId: () => crypto.randomUUID(), Now: () => 1_000 },
-      Toast: { Info() {}, Success() {}, Error(message: string) { errors.push(message) } },
+      Toast: { Info(message: string) { notices.push(message) }, Success(message: string) { notices.push(message) },
+        Error(message: string) { errors.push(message) } },
       I18n: { Locale: () => ({ id: "en" }), Date: (value: number, format: string) => `${format}:${value}` },
     },
     CreateSignal: () => ({ Fire() {}, Version: () => 1 }),
@@ -162,7 +164,7 @@ function mount(reply: (...call: Call) => unknown, request = async (...args: any[
   function flatten(node: Node): Node[] { return [node, ...(node.children ?? []).flatMap(flatten)] }
   function badge(compact = false) { return slot.render(view, { sessionId: session.id, active: true, compact }).children![0] }
   return {
-    calls, jobs, timers, urls, errors, images, released,
+    calls, jobs, timers, urls, errors, notices, images, released,
     input(value: string) { text = value },
     dialog: () => dialogID ? flatten(dialogs.get(dialogID)!.render(view)) : undefined,
     dismiss() {
@@ -668,6 +670,19 @@ test("Add account starts the routed browser method, retries a redirect and refre
   expect(rune.calls.at(-1)?.[2]).toEqual({ activeOnly: false, includeCreditExpiry: true })
 })
 
+test("Retry reports when the selected sign-in still cannot be read", async () => {
+  const failed = { ...account("Work", false), state: "unavailable", windows: [],
+    description: "Could not read sign-in. Retry or reconnect." }
+  const rune = mount(() => ok({ accounts: [account("Personal", true), failed] }))
+  await rune.trigger()
+  await rune.nodes().find(node => node.text === "Retry")!.onPress!()
+  expect(rune.calls.filter(call => call[2].manual)).toHaveLength(1)
+  expect(rune.nodes().map(node => node.text)).toContain(`Retry failed. ${failed.description}`)
+  await rune.nodes().find(node => node.text === "Retry")!.onPress!()
+  expect(rune.notices).toEqual(["Checking Work…", "Checking Work…"])
+  expect(rune.errors).toEqual([`Work: ${failed.description}`, `Work: ${failed.description}`])
+})
+
 test("failed account fetch offers Retry first and recovers without reconnecting", async () => {
   const ready = account("Work", true)
   const failed = { ...ready, state: "unavailable", windows: [] }
@@ -680,10 +695,13 @@ test("failed account fetch offers Retry first and recovers without reconnecting"
   const buttons = rune.nodes().filter(node => node.text === "Retry" || node.text === "Reconnect")
   expect(buttons.map(node => node.text)).toEqual(["Retry", "Reconnect"])
   const first = buttons[0].onPress!()
+  expect(rune.nodes().map(node => node.text)).toContain("Retrying…")
+  expect(rune.notices).toEqual(["Checking Work…"])
   const second = buttons[0].onPress!()
   expect(rune.calls.filter(call => call[2].manual)).toHaveLength(1)
   retry.resolve(ok({ accounts: [ready] }))
   await Promise.all([first, second])
+  expect(rune.notices).toEqual(["Checking Work…", "Work: limits refreshed."])
   const text = rune.nodes().map(node => node.text)
   expect(text).toContain("72% remaining")
   expect(text).not.toContain("Retry")
