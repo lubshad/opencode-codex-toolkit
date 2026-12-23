@@ -4,7 +4,7 @@
 
 **Available in OpenCode Dev and the TUI.** One package includes the server plugin, native desktop UI, and terminal controls.
 
-[npm package](https://www.npmjs.com/package/opencode-codex-toolkit) · [Developer README](https://github.com/lubshad/opencode-codex-toolkit/blob/main/docs/development/README.md) · [AI discovery index](https://github.com/lubshad/opencode-codex-toolkit/blob/main/llms.txt)
+[npm package](https://www.npmjs.com/package/opencode-codex-toolkit) · [AI discovery index](https://github.com/lubshad/opencode-codex-toolkit/blob/main/llms.txt)
 
 ## What you can do
 
@@ -203,4 +203,4 @@ Without `path`, the output is saved under `~/.local/share/opencode/disk-tmp/open
 | `./gui-experimental` | `rune/plugin.toml` | OpenCode Dev (native): session header, account controls, and native import/export dialogs. |
 | `./tui` | `dist/tui.js` (ESM) | OpenCode terminal: prompt footer, `/codex` picker, and keyboard account actions. |
 
-The toolkit runs inside OpenCode. The npm package includes the server, terminal, and desktop plugins and this README. For local builds, tests, and release checks, see the [developer README](https://github.com/lubshad/opencode-codex-toolkit/blob/main/docs/development/README.md).
+The toolkit runs inside OpenCode. The npm package includes the server, terminal, and desktop plugins and this README.
