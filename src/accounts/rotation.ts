@@ -47,18 +47,59 @@ async function earlyCap(response: Response) {
 
 let switching = Promise.resolve()
 const minimumHeadroom = 10
+const weeklyMinutes = 7 * 24 * 60
+
+function rankingReset({ minutes, reset }: ResetWindow) {
+  if (reset === null) return Infinity
+  if (minutes === 300) return Math.floor(reset / 60_000) * 60_000
+  if (minutes !== weeklyMinutes) return reset
+  return new Date(reset).setMinutes(0, 0, 0)
+}
+
+type RankedWindow = { reset: number; remaining: number }
+const unknownWindow = { reset: Infinity, remaining: -1 }
+
+function compareWindow(a: RankedWindow, b: RankedWindow) {
+  return a.reset - b.reset || b.remaining - a.remaining
+}
 
 function quotaPriority(windows: ResetWindow[]) {
-  const limiting = windows.flatMap(({ remaining, reset }) => remaining === null ? [] : [{ remaining, reset: reset ?? Infinity }])
-    .sort((a, b) => a.remaining - b.remaining || a.reset - b.reset)[0]
-  const remaining = limiting?.remaining ?? -1
-  const tier = remaining >= minimumHeadroom ? 0 : remaining < 0 ? 1 : 2
-  return { tier, remaining, reset: tier === 0 ? limiting?.reset ?? Infinity : Infinity }
+  const known = windows.flatMap(window => window.remaining === null ? [] :
+    [{ remaining: window.remaining, reset: rankingReset(window) }])
+  const tier = !known.length ? 1 : known.some(w => w.remaining < minimumHeadroom) ? 2 : 0
+  const [first = unknownWindow, second = unknownWindow] = known.sort(compareWindow)
+  return { tier, first, second }
+}
+
+type Candidate = { account: { id: string }; accountID: string; priority: ReturnType<typeof quotaPriority> }
+
+function compareQuota({ priority: a }: Candidate, { priority: b }: Candidate) {
+  return a.tier - b.tier || compareWindow(a.first, b.first) || compareWindow(a.second, b.second)
+}
+
+async function rankCandidates(candidates: Candidate[], history: AccountReadings["history"], now: number) {
+  candidates.sort(compareQuota)
+  for (let start = 0; start < candidates.length;) {
+    let end = start + 1
+    while (end < candidates.length && compareQuota(candidates[start], candidates[end]) === 0) end++
+    if (end > start + 1) {
+      const group = candidates.slice(start, end)
+      const totals = await Promise.all(group.map(({ account, accountID }) =>
+        history.cachedMonth(account.id, accountID, now).catch(() => undefined)))
+      // Keep connection order for the entire tie if reports aren't comparable.
+      if (totals.every(total => total !== undefined)) {
+        const ranked = group.map((candidate, i) => ({ candidate, tokens: totals[i] }))
+        ranked.sort((a, b) => a.tokens - b.tokens)
+        candidates.splice(start, group.length, ...ranked.map(row => row.candidate))
+      }
+    }
+    start = end
+  }
 }
 
 export async function setupAccountRotation(
   ctx: Plugin.Context,
-  readings: Pick<AccountReadings, "recordCap" | "rotation">,
+  readings: Pick<AccountReadings, "recordCap" | "rotation" | "history">,
 ) {
   const requests = new WeakMap<Request, string>()
   const sockets = new Map<string, string>()
@@ -76,15 +117,19 @@ export async function setupAccountRotation(
     const result = await ctx.integration.get({ integrationID: "openai" })
     let earliest = Infinity
     type Account = Extract<typeof result.data.connections[number], { type: "credential" }>
-    const candidates: { account: Account; priority: ReturnType<typeof quotaPriority> }[] = []
+    const candidates: (Candidate & { account: Account })[] = []
     // Check independent candidates concurrently. Rank in connection order so
     // response latency never breaks ties between equally eligible accounts.
     const checks = await Promise.all(result.data.connections.map(async account => {
       if (account.type !== "credential" || account.method !== "oauth" || account.status) return
       if (account.id !== id && selected !== id && account.id !== selected) return
-      const state = await readings.rotation(account.id, now, account.id === id ? undefined :
-        async () => legacyLogin(await ctx.integration.connection.resolve(account))).catch(() => undefined)
-      return state && { account, state }
+      let accountID = ""
+      const state = await readings.rotation(account.id, now, account.id === id ? undefined : async () => {
+        const login = legacyLogin(await ctx.integration.connection.resolve(account))
+        accountID = login?.accountID ?? ""
+        return login
+      }).catch(() => undefined)
+      return state && { account, accountID, state }
     }))
     for (const check of checks) {
       if (!check) continue
@@ -99,10 +144,9 @@ export async function setupAccountRotation(
         earliest = Math.min(earliest, reset)
         continue
       }
-      if (account.id !== id && !unavailable) candidates.push({ account, priority: quotaPriority(windows) })
+      if (account.id !== id && !unavailable) candidates.push({ account, accountID: check.accountID, priority: quotaPriority(windows) })
     }
-    candidates.sort(({ priority: a }, { priority: b }) =>
-      a.tier - b.tier || a.reset - b.reset || b.remaining - a.remaining)
+    await rankCandidates(candidates, readings.history, now)
     for (const { account } of candidates) {
       const credential = await ctx.integration.connection.resolve(account).catch(() => undefined)
       if (credential?.type !== "oauth" || credential.methodID !== legacyMethod) continue

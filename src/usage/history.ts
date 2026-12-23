@@ -4,6 +4,10 @@ import type { TokenHistory } from "../quota/rpc"
 
 type Snapshot = { accountID: string; attempted: string; updated: string; days: Record<string, number> }
 
+function localDate(now: Date) {
+  return [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-")
+}
+
 export function tokenHistoryCache(storage: Plugin.Context["storage"], fetchDays = readDailyUsage) {
   const pending = new Map<string, Promise<Snapshot>>()
   async function load(id: string, login: LegacyLogin | undefined, today: string) {
@@ -26,6 +30,14 @@ export function tokenHistoryCache(storage: Plugin.Context["storage"], fetchDays 
     }
   }
   return {
+    async cachedMonth(id: string, accountID: string, now: number) {
+      if (!accountID) return
+      const snapshot = await storage.get(`history/${id}`) as Snapshot | undefined
+      const today = localDate(new Date(now))
+      if (snapshot?.accountID !== accountID || snapshot.updated !== today) return
+      const days = Object.entries(snapshot.days).filter(([date]) => date.startsWith(today.slice(0, 8)) && date <= today)
+      if (days.length) return days.reduce((sum, [, tokens]) => sum + tokens, 0)
+    },
     read(id: string, login: LegacyLogin | undefined, today: string) {
       const running = pending.get(id)
       if (running) return running
@@ -43,7 +55,7 @@ export function tokenHistoryCache(storage: Plugin.Context["storage"], fetchDays 
 // Fetch on the server's local calendar. Keep API dates verbatim.
 export async function tokenHistory(ctx: Plugin.Context, cache: ReturnType<typeof tokenHistoryCache>): Promise<TokenHistory> {
   const now = new Date()
-  const today = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-")
+  const today = localDate(now)
   const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
   const { data } = await ctx.integration.get({ integrationID: "openai" })
   const connections = data.connections.flatMap(c => c.type === "credential" && c.method === "oauth" ? [c] : [])
