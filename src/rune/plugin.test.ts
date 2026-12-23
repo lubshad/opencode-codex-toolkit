@@ -786,11 +786,12 @@ test("Rune popover shows closest next reset with local time when multiple accoun
   await rune.trigger()
   expect(rune.nodes().map(node => node.text)).toContain("Codex Usage")
 
-  expect(rune.nodes().some(node => node.text?.startsWith("Next reset"))).toBe(false)
+  expect(rune.nodes().some(node => /^(5h|Weekly) reset in/.test(node.text ?? ""))).toBe(false)
   rows = [a, b]
   await rune.trigger()
   expect(rune.nodes().map(node => node.text)).toContain("Codex Usage")
-  expect(rune.nodes().map(node => node.text)).toContain(`Next reset in 4h 43m · time:${now + 283 * min} · 1 account`)
+  expect(rune.nodes().map(node => node.text)).toContain(`5h reset in 4h 43m · time:${now + 283 * min} · 1 account`)
+  expect(rune.nodes().map(node => node.text)).toContain(`Weekly reset in 5d 13h · dateTime:${now + 8000 * min} · 1 account`)
 
   rows = [
     { ...a, windows: [
@@ -803,11 +804,18 @@ test("Rune popover shows closest next reset with local time when multiple accoun
     ] },
   ]
   await rune.trigger()
-  expect(rune.nodes().map(node => node.text)).toContain(`Next reset in 1h 17m · time:${now + 77 * min} · 1 account`)
+  expect(rune.nodes().map(node => node.text)).toContain(`5h reset in 1h 17m · time:${now + 77 * min} · 1 account`)
+  expect(rune.nodes().map(node => node.text)).toContain(`Weekly reset in 1d 17h · dateTime:${now + 2460 * min} · 1 account`)
 
   rows = [a, b].map(row => ({ ...row, windows: [{ minutes: 300, remaining: 0, reset: now + 1440 * min }] }))
   await rune.trigger()
-  expect(rune.nodes().map(node => node.text)).toContain(`Next reset in 1d 0h · dateTime:${now + 1440 * min} · 2 accounts`)
+  expect(rune.nodes().map(node => node.text)).toContain(`5h reset in 1d 0h · dateTime:${now + 1440 * min} · 2 accounts`)
+  expect(rune.nodes().some(node => node.text?.startsWith("Weekly reset in"))).toBe(false)
+
+  rows = [a, b].map(row => ({ ...row, windows: [{ minutes: 10080, remaining: 0, reset: now + 90 * min }] }))
+  await rune.trigger()
+  expect(rune.nodes().map(node => node.text)).toContain(`Weekly reset in 1h 30m · time:${now + 90 * min} · 2 accounts`)
+  expect(rune.nodes().some(node => node.text?.startsWith("5h reset in"))).toBe(false)
 })
 
 test("closed desktop badge picks up inactive quota changes from the scoped cache", async () => {

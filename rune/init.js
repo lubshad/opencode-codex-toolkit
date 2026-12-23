@@ -78,7 +78,7 @@ function quotaRings(images) {
   return { chart, dispose }
 }
 
-function summarySection(summary, subtitle, rings, scheme) {
+function summarySection(summary, subtitles, rings, scheme) {
   const { ready, total, exhausted, stale, unknown, five, weekly, equivalent } = summary
   const counts = [`${ready} of ${total} accounts ready`]
   if (exhausted) counts.push(`${exhausted} exhausted`)
@@ -92,7 +92,7 @@ function summarySection(summary, subtitle, rings, scheme) {
     ]),
     ...(capacity ? [ui.text(capacity, { size: 13, weight: "semibold" })] : []),
     ui.text(counts.join(" · "), { size: 13, wrap: true }),
-    ...(subtitle ? [ui.text(subtitle, { ...muted, size: 12 })] : []),
+    ...subtitles.map(text => ui.text(text, { ...muted, size: 12, wrap: true })),
   ])
 }
 
@@ -339,8 +339,6 @@ module.exports = plugin.defineWindow(ctx => {
             }
           },
         })
-        const subtitle = resetSubtitle(target.accounts, now, (reset, includeDate) =>
-          I18n.Date(reset, includeDate ? "dateTime" : "time"))
         const children = [
           ui.row({ w: "full", justify: "between", align: "center", gap: 6, raise: usageMenuOpen }, [
             ui.text(title, { size: 14, weight: "semibold" }),
@@ -363,7 +361,11 @@ module.exports = plugin.defineWindow(ctx => {
           ]),
         ]
         const totals = quotaSummary(target.accounts)
-        if (totals) children.push(summarySection(totals, subtitle, rings, scheme))
+        if (totals) {
+          const format = (reset, includeDate) => I18n.Date(reset, includeDate ? "dateTime" : "time")
+          const subtitles = [300, 10080].map(minutes => resetSubtitle(target.accounts, now, format, minutes)).filter(Boolean)
+          children.push(summarySection(totals, subtitles, rings, scheme))
+        }
         if (!live) {
           children.push(ui.text(target.accounts
             ? "Server disconnected. Showing last checked values."
