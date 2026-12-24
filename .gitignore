@@ -4,3 +4,4 @@ node_modules/
 *.tgz
 
 /generated_images/
+/docs/
