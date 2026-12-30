@@ -167,6 +167,8 @@ Codex’s 5-hour rate-limit window only begins counting down once an account sen
 
 Each eligible backup account receives a minimal, stateless background request (`store: false`, `stream: true`) without blocking your message or changing your active sign-in. The shared cycle ends at the latest reported five-hour reset in the batch. When no reset is available, the plugin uses five hours, or five minutes if every attempt failed transiently.
 
+The plugin requires a completed assistant text reply, then checks the five-hour countdown on a primary request at least five minutes later. A full window that still resets exactly five hours from the check (within one minute) can trigger one retry in that cycle. A failed stream can also be retried once. The next eligible message checks the retry, leaving the result unconfirmed if the countdown still hasn't started. Checks run only on messages. The plugin saves the outcome without storing reply text.
+
 If a blocked account recovers mid-cycle, the next primary request warms it if it missed the current cycle. Already warmed accounts keep their existing schedule. The recovered account’s own five-hour window may end later; it does not extend the shared cycle.
 
 ## Generate or edit an image

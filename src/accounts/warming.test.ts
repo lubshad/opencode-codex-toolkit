@@ -4,6 +4,7 @@ import type { Plugin } from "@opencode/plugin"
 import type { SessionHooks } from "@opencode/plugin/promise/session"
 import { accountReadings } from "./readings"
 import { setupAccountWarming } from "./warming"
+import { warmAccount } from "../auth/legacy-codex"
 
 type AccountSpec = {
   id: string
@@ -14,10 +15,85 @@ type AccountSpec = {
 function sseCompleted() {
   return new Response(
     "event: response.created\ndata: {\"type\":\"response.created\"}\n\n" +
-    "event: response.completed\ndata: {\"type\":\"response.completed\"}\n\n",
+    'event: response.completed\ndata: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"OK."}]}]}}\n\n',
     { status: 200, headers: { "content-type": "text/event-stream" } },
   )
 }
+
+test("silent hi rejects missing or unfinished replies even on HTTP 200", async ({ mock }) => {
+  let body: string | null = null
+  mock.method(globalThis, "fetch", async () => new Response(body))
+  for (body of [null, "", "data: [DONE]\n\n", 'data: {"type":"response.created"}\n\n',
+    'data: {"type":"response.incomplete"}\n\n', 'data: {"type":"response.completed"}\n\n',
+    'data: {"type":"response.completed","response":{"status":"completed","output":[]}}\n\n',
+    "x".repeat(256 * 1024)]) {
+    await assert.rejects(warmAccount({ access: "fixture", accountID: "fixture" }, "test"))
+  }
+})
+
+test("verify legacy warm records without sending a duplicate request to a running window", async ({ mock }) => {
+  const now = 1_800_000_000_000
+  mock.method(Date, "now", () => now)
+  const start = now - 600_000
+  const legacy = { at: start, result: "warmed", lastWarmedAt: start }
+  const storage = new Map<string, unknown>([
+    ["warm-cycle", { warmedAt: start, until: start + 18_000_000 }],
+    ["warm/b", legacy], ["warm/c", legacy],
+  ])
+  const calls: string[] = []
+  mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    const id = new Headers(init.headers).get("authorization")!.slice(-1)
+    if (url.endsWith("/responses")) {
+      calls.push(id)
+      return sseCompleted()
+    }
+    return providerQuota(id, true, (id === "b" ? start : now) + 18_000_000)
+  })
+  const h = await createHarness({ accounts: ["a", "b", "c"].map(id => ({ id })), activeID: "a", storage, now: () => now })
+  await h.sendHttp()
+  await h.sendWs()
+  assert.deepEqual(calls, ["c"])
+  assert.equal((storage.get("warm/b") as any).reason, "countdown-confirmed")
+  assert.equal((storage.get("warm/c") as any).reason, "retry-completed")
+  h.stop()
+})
+
+test("retry only unconfirmed accounts once on a later primary request, including after restart", async ({ mock }) => {
+  let now = 1_800_000_000_000
+  mock.method(Date, "now", () => now)
+  const start = now
+  const storage = new Map<string, unknown>()
+  const options = { accounts: ["a", "b", "c", "d"].map(id => ({ id })), activeID: "a", storage, now: () => now }
+  const calls: string[] = []
+  mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    const id = new Headers(init.headers).get("authorization")!.slice(-1)
+    if (url.endsWith("/responses")) {
+      calls.push(id)
+      return id === "b" ? new Response("") : sseCompleted()
+    }
+    return providerQuota(id, true, (id === "c" ? start : now) + 18_000_000)
+  })
+  const first = await createHarness(options)
+  await first.sendHttp()
+  assert.equal((storage.get("warm/b") as any).result, "failed")
+  assert.equal((storage.get("warm/d") as any).result, "pending")
+  first.stop()
+  const h = await createHarness(options)
+  now += 299_000
+  await h.sendHttp()
+  assert.equal(calls.length, 3)
+  now += 1000
+  await Promise.all([h.sendWs(), h.sendHttp()])
+  assert.deepEqual(calls.sort(), ["b", "b", "c", "d", "d"])
+  assert.equal((storage.get("warm/c") as any).result, "warmed")
+  now += 300_000
+  await h.sendHttp()
+  assert.equal((storage.get("warm/d") as any).result, "unconfirmed")
+  now += 300_000
+  await h.sendWs()
+  assert.equal(calls.length, 5)
+  h.stop()
+})
 
 async function createHarness(options: {
   accounts: AccountSpec[]
@@ -398,8 +474,8 @@ test("a persisted mid-cycle block backs off across restarts, then warms only the
   assert.deepEqual(calls, [...Array(3).fill("usage Bearer token-b"), "responses Bearer token-b"])
   assert.equal(storage.has("quota/b"), false)
   assert.deepEqual(storage.get("warm-cycle"), cycle)
-  assert.equal((storage.get("warm/b") as any).result, "warmed")
-  assert.equal((storage.get("warm/b") as any).lastWarmedAt, now)
+  assert.equal((storage.get("warm/b") as any).result, "pending")
+  assert.equal((storage.get("warm/b") as any).lastWarmedAt, undefined)
   h.stop()
   const next = await createHarness(options)
   await next.sendHttp()
@@ -439,20 +515,25 @@ test("a fresh menu reading clears the cooldown and survives restart without an e
 
 test("rechecking a previously warmed account restores rotation without a second warm", async ({ mock }) => {
   let now = 1_800_000_000_000
+  const reset = now + 5 * 3600_000
   mock.method(Date, "now", () => now)
   const requests: string[] = []
   mock.method(globalThis, "fetch", async (url: string) => {
     requests.push(url.split("/").pop()!)
-    return url.endsWith("/responses") ? sseCompleted() : providerQuota("b", true, now + 5 * 3600_000)
+    return url.endsWith("/responses") ? sseCompleted() : providerQuota("b", true, reset)
   })
   const h = await createHarness({ accounts: [{ id: "a" }, { id: "b" }], activeID: "a", now: () => now })
   await h.sendHttp()
   const cycle = h.storage.get("warm-cycle")
+  now += 300_000
+  await h.sendHttp()
+  assert.equal((h.storage.get("warm/b") as any).result, "warmed")
+  requests.length = 0
   await h.reads.recordCap("b", now, now + 86400_000)
   now += interval
   await h.sendWs()
   await h.sendHttp()
-  assert.deepEqual(requests, ["responses", "usage", "usage"])
+  assert.deepEqual(requests, ["usage"])
   assert.equal(h.storage.has("quota/b"), false)
   assert.deepEqual(h.storage.get("warm-cycle"), cycle)
   h.stop()

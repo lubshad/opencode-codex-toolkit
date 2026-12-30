@@ -187,7 +187,7 @@ export async function warmAccount(login: LegacyLogin, model: string, signal?: Ab
       status: response.status, isCap, capReset,
     })
   }
-  if (!response.body) return
+  if (!response.body) throw new Error("Missing Codex warm response stream")
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let pending = ""
@@ -195,7 +195,7 @@ export async function warmAccount(login: LegacyLogin, model: string, signal?: Ab
   try {
     while (size < 256 * 1024) {
       const { value, done } = await reader.read()
-      if (done) return
+      if (done) break
       size += value.byteLength
       pending += decoder.decode(value, { stream: true })
       let boundary
@@ -204,10 +204,18 @@ export async function warmAccount(login: LegacyLogin, model: string, signal?: Ab
         pending = pending.slice(boundary.index + boundary[0].length)
         const data = frame.split(/\r\n|\r|\n/).filter(line => line.startsWith("data:"))
           .map(line => line.slice(5).trimStart()).join("\n")
-        if (!data || data === "[DONE]") continue
+        if (!data) continue
+        if (data === "[DONE]") throw new Error("Codex warm stream ended before completion")
         const payload = parseJson(data)
-        if (payload?.type === "response.completed") return
-        if (payload?.type === "error" || payload?.type === "response.failed") {
+        if (payload?.type === "response.completed") {
+          const reply = payload.response
+          if (reply?.status === "completed" && Array.isArray(reply.output) &&
+              reply.output.some((item: any) => item?.type === "message" && item.role === "assistant" &&
+                Array.isArray(item.content) && item.content.some((part: any) =>
+                  part?.type === "output_text" && typeof part.text === "string" && part.text.trim()))) return
+          throw new Error("Missing completed Codex warm reply")
+        }
+        if (["error", "response.failed", "response.incomplete", "response.cancelled"].includes(payload?.type)) {
           const cap = usageCap(payload)
           throw new CodexWarmError("Codex warm response failed.", {
             status: response.status, isCap: !!cap, capReset: cap?.reset,
@@ -215,6 +223,7 @@ export async function warmAccount(login: LegacyLogin, model: string, signal?: Ab
         }
       }
     }
+    throw new Error("Codex warm stream ended without a completed reply")
   } finally {
     void reader.cancel().catch(() => {})
   }

@@ -5,7 +5,7 @@ import { creditExpiryCache } from "../quota/credit-expiry-cache"
 import { readWorkspaceName, type LegacyLogin, type redeemCredit } from "../auth/legacy-codex"
 
 type Cooldown = { until: number; known: boolean; nextCheck?: number; cappedAt?: number }
-type WarmResult = "active" | "warmed" | "blocked" | "failed" | "capped" | "skipped"
+type WarmResult = "active" | "warmed" | "pending" | "unconfirmed" | "blocked" | "failed" | "capped" | "skipped"
 type WarmRecord = { at?: number; result?: WarmResult; reason?: string; lastWarmedAt?: number; recoveredAt?: number }
 
 export function accountReadings(storage: Plugin.Context["storage"], clock = () => Date.now()) {
@@ -75,12 +75,22 @@ export function accountReadings(storage: Plugin.Context["storage"], clock = () =
   // state so a recovery in another window or before a restart is not lost.
   async function recoveryCandidates(start: number, now: number) {
     const [blocks, results] = await Promise.all([scan<Cooldown>("quota/"), scan<WarmRecord>("warm/")])
-    const ids = new Map<string, "check" | "warm">()
+    const ids = new Map<string, "check" | "warm" | "verify" | "final-check" | "retry">()
     for (const [id, cooldown] of blocks) {
       if (cooldown.until <= now || (cooldown.nextCheck ?? 0) > now) continue
       ids.set(id, (results.get(id)?.lastWarmedAt ?? -1) >= start ? "check" : "warm")
     }
     for (const [id, record] of results) {
+      const at = record.at ?? -1
+      if (at >= start && now - at >= 5 * 60_000 && !ids.has(id) && (blocks.get(id)?.until ?? 0) <= now) {
+        // Older releases accepted EOF as success and stored no verification reason.
+        if (record.result === "pending" || (record.result === "warmed" && !record.reason)) {
+          ids.set(id, record.reason === "retry-completed" ? "final-check" : "verify")
+        } else if (record.result === "failed" && record.reason === "request-failed") {
+          ids.set(id, "retry")
+        }
+        if (ids.has(id)) continue
+      }
       if ((record.lastWarmedAt ?? -1) >= start) continue
       const cooldown = blocks.get(id)
       if (cooldown && cooldown.until > now) continue
