@@ -101,8 +101,8 @@ function resetTime(reset, now) {
     : hours > 0 ? `${hours}h ${minutes % 60}m` : `${minutes}m` }
 }
 
-/** @param {readonly import("../src/quota/rpc").QuotaAccount[] | undefined} accounts @param {number} [now] */
-function nextReset(accounts, now = Date.now()) {
+/** @param {readonly import("../src/quota/rpc").QuotaAccount[] | undefined} accounts @param {number} [now] @param {number} [minutes] */
+function nextReset(accounts, now = Date.now(), minutes) {
   if (!accounts || accounts.length < 2) return undefined
   let earliest = Infinity, count = 0
   for (const account of accounts) {
@@ -111,11 +111,13 @@ function nextReset(accounts, now = Date.now()) {
     let blockedUntil = now
     for (const window of account.windows ?? []) {
       const reset = Number.isFinite(window.reset) ? window.reset : Infinity
-      if (reset > now) next = Math.min(next, reset)
+      if (reset > now && (minutes == null || window.minutes === minutes)) next = Math.min(next, reset)
       // A reset only helps once every exhausted window has cleared.
       if (remaining(window) === 0) blockedUntil = Math.max(blockedUntil, reset)
     }
-    const candidate = Math.max(next, blockedUntil)
+    // Skip unusable 5h resets without relabeling a later weekly reset as 5h.
+    if (minutes === 300 && next < blockedUntil) continue
+    const candidate = minutes == null ? Math.max(next, blockedUntil) : next
     if (!Number.isFinite(candidate)) continue
     // Group resets by the clock minute displayed in the picker.
     const minute = Math.floor(candidate / 60_000)
@@ -131,14 +133,16 @@ function nextReset(accounts, now = Date.now()) {
  * @param {readonly import("../src/quota/rpc").QuotaAccount[] | undefined} accounts
  * @param {number} now
  * @param {(reset: number, includeDate: boolean) => string} format
+ * @param {number} [minutes]
  */
-function resetSubtitle(accounts, now, format) {
-  const next = nextReset(accounts, now)
+function resetSubtitle(accounts, now, format, minutes) {
+  const next = nextReset(accounts, now, minutes)
   if (!next) return undefined
   const { reset, count } = next
   const time = resetTime(reset, now)
   if (time.state !== "pending") return undefined
-  return `Next reset in ${time.duration} · ${format(reset, reset - now >= 86_400_000)} · ${count} account${count === 1 ? "" : "s"}`
+  const label = minutes == null ? "Next" : windowDuration(minutes)
+  return `${label} reset in ${time.duration} · ${format(reset, reset - now >= 86_400_000)} · ${count} account${count === 1 ? "" : "s"}`
 }
 
 module.exports = { quotaColor, badgeColor, quotaSummary, summaryBadge, percentage, quotaBadge, quotaWindows, remaining, resetTime, resetSubtitle }

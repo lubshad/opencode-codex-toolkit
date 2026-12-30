@@ -4,7 +4,7 @@
 
 **Available in OpenCode Dev and the TUI.** One package includes the server plugin, native desktop UI, and terminal controls.
 
-[npm package](https://www.npmjs.com/package/opencode-codex-toolkit) · [Developer README](https://github.com/lubshad/opencode-codex-toolkit/blob/main/docs/development/README.md) · [AI discovery index](https://github.com/lubshad/opencode-codex-toolkit/blob/main/llms.txt)
+[npm package](https://www.npmjs.com/package/opencode-codex-toolkit) · [AI discovery index](https://github.com/lubshad/opencode-codex-toolkit/blob/main/llms.txt)
 
 ## What you can do
 
@@ -19,9 +19,13 @@
 
 ![Codex Usage sidebar in OpenCode Dev with a monthly token breakdown, daily charts and estimated costs for six sample accounts.](https://raw.githubusercontent.com/lubshad/opencode-codex-toolkit/main/docs/images/codex-usage-sidebar.png)
 
-**Codex Usage popover** · Remaining quota, reset times and reset credits for two sample accounts.
+**Desktop badge and popover** · The session header shows combined 5-hour availability and how many accounts are ready. Open the popover for weekly availability, the next reset and individual account details.
 
-![Codex Usage popover showing Studio as the active account with 50% of its 5-hour quota remaining and Personal with two reset credits.](https://raw.githubusercontent.com/lubshad/opencode-codex-toolkit/main/docs/images/codex-usage-popover.png)
+<img src="https://raw.githubusercontent.com/lubshad/opencode-codex-toolkit/main/docs/images/codex-usage-popover.png" width="448" alt="Desktop preview with sample accounts: 7 of 8 ready, 86% of 5-hour quota and 54% of weekly quota remaining. Studio is active.">
+
+**Terminal account picker** · Run `/codex` to search accounts, compare quotas and reset credits, or open account actions.
+
+<img src="https://raw.githubusercontent.com/lubshad/opencode-codex-toolkit/main/docs/images/codex-usage-tui.png" width="528" alt="Terminal preview of eight sample accounts with Studio selected, Archive exhausted and keyboard shortcuts for details, actions and refresh.">
 
 ## Install from npm
 
@@ -147,7 +151,11 @@ Account transfer requires an HTTPS or loopback connection to the OpenCode server
 
 On the Codex Responses endpoint, the plugin checks HTTP errors, the start of streamed responses, and early WebSocket frames for recognized subscription usage caps. It activates another eligible browser sign-in and lets OpenCode rebuild the request with the new workspace headers. It does not replay once output or tool work begins. A generic HTTP 429 without a recognized Codex cap does not trigger a switch.
 
-Rotation skips accounts with a known exhausted window and cools down a capped account until the reported reset (or five minutes if no reset was supplied). It prefers accounts with at least 10% remaining in every window whose percentage is known, favoring the earliest reset of their most depleted window. Accounts with no known percentages rank ahead of those with known low headroom. If there is no eligible account, the error includes the earliest reported reset when one is known.
+Rotation skips accounts with a known exhausted window and cools down a capped account until the reported reset (or five minutes if no reset was supplied). It prefers accounts with at least 10% remaining in every window whose percentage is known. Accounts with no known percentages rank ahead of those with known low headroom. If there is no eligible account, the error includes the earliest reported reset when one is known.
+
+Within each group, rotation compares each account’s earliest resetting window first. Earlier resets win, then higher remaining percentages. Ties use the same comparison for the other window. Weekly resets are rounded down to the start of the local hour and five-hour resets to the start of the minute. Cooldown deadlines retain their exact times.
+
+If both windows tie, rotation favors the lowest current-month token total when all tied accounts have current-month data cached from a successful history refresh today. Otherwise, or if totals tie, the least recently used account wins. The plugin records use locally at each verified Codex HTTP request or WebSocket handshake. Accounts without recorded use go first. Equal timestamps fall back to connection order. Rotation never fetches token history from the network.
 
 If OpenAI restores quota early, a fresh Codex Usage reading clears the cooldown when the provider confirms included usage is allowed and all reported windows have capacity. Automatic cooldown checks run at most once every 15 minutes per blocked account during activity, or when its reset is due. Failed checks leave the cooldown in place. There is no background polling timer for recovery.
 
@@ -158,6 +166,8 @@ If you switch accounts while a request is in flight, a late cap still puts the o
 Codex’s 5-hour rate-limit window only begins counting down once an account sends a model request. To keep backup accounts from starting their timers hours later when rotation happens, the server plugin warms all ready `chatgpt-browser` sign-ins together in parallel on the first primary OpenAI request of each 5-hour cycle.
 
 Each eligible backup account receives a minimal, stateless background request (`store: false`, `stream: true`) without blocking your message or changing your active sign-in. The shared cycle ends at the latest reported five-hour reset in the batch. When no reset is available, the plugin uses five hours, or five minutes if every attempt failed transiently.
+
+The plugin requires a completed assistant text reply, then checks the five-hour countdown on a primary request at least five minutes later. A full window that still resets exactly five hours from the check (within one minute) can trigger one retry in that cycle. A failed stream can also be retried once. The next eligible message checks the retry, leaving the result unconfirmed if the countdown still hasn't started. Checks run only on messages. The plugin saves the outcome without storing reply text.
 
 If a blocked account recovers mid-cycle, the next primary request warms it if it missed the current cycle. Already warmed accounts keep their existing schedule. The recovered account’s own five-hour window may end later; it does not extend the shared cycle.
 
@@ -199,4 +209,4 @@ Without `path`, the output is saved under `~/.local/share/opencode/disk-tmp/open
 | `./gui-experimental` | `rune/plugin.toml` | OpenCode Dev (native): session header, account controls, and native import/export dialogs. |
 | `./tui` | `dist/tui.js` (ESM) | OpenCode terminal: prompt footer, `/codex` picker, and keyboard account actions. |
 
-The toolkit runs inside OpenCode. The npm package includes the server, terminal, and desktop plugins and this README. For local builds, tests, and release checks, see the [developer README](https://github.com/lubshad/opencode-codex-toolkit/blob/main/docs/development/README.md).
+The toolkit runs inside OpenCode. The npm package includes the server, terminal, and desktop plugins and this README.

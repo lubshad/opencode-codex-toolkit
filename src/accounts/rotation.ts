@@ -47,18 +47,67 @@ async function earlyCap(response: Response) {
 
 let switching = Promise.resolve()
 const minimumHeadroom = 10
+const weeklyMinutes = 7 * 24 * 60
+
+function rankingReset({ minutes, reset }: ResetWindow) {
+  if (reset === null) return Infinity
+  if (minutes === 300) return Math.floor(reset / 60_000) * 60_000
+  if (minutes !== weeklyMinutes) return reset
+  return new Date(reset).setMinutes(0, 0, 0)
+}
+
+type RankedWindow = { reset: number; remaining: number }
+const unknownWindow = { reset: Infinity, remaining: -1 }
+
+function compareWindow(a: RankedWindow, b: RankedWindow) {
+  return a.reset - b.reset || b.remaining - a.remaining
+}
 
 function quotaPriority(windows: ResetWindow[]) {
-  const limiting = windows.flatMap(({ remaining, reset }) => remaining === null ? [] : [{ remaining, reset: reset ?? Infinity }])
-    .sort((a, b) => a.remaining - b.remaining || a.reset - b.reset)[0]
-  const remaining = limiting?.remaining ?? -1
-  const tier = remaining >= minimumHeadroom ? 0 : remaining < 0 ? 1 : 2
-  return { tier, remaining, reset: tier === 0 ? limiting?.reset ?? Infinity : Infinity }
+  const known = windows.flatMap(window => window.remaining === null ? [] :
+    [{ remaining: window.remaining, reset: rankingReset(window) }])
+  const tier = !known.length ? 1 : known.some(w => w.remaining < minimumHeadroom) ? 2 : 0
+  const [first = unknownWindow, second = unknownWindow] = known.sort(compareWindow)
+  return { tier, first, second }
+}
+
+type Candidate = { account: { id: string }; accountID: string; priority: ReturnType<typeof quotaPriority> }
+
+function compareQuota({ priority: a }: Candidate, { priority: b }: Candidate) {
+  return a.tier - b.tier || compareWindow(a.first, b.first) || compareWindow(a.second, b.second)
+}
+
+type RotationReadings = Pick<AccountReadings, "recordCap" | "rotation" | "history" | "recordUse" | "lastUse">
+
+async function rankCandidates(candidates: Candidate[], readings: RotationReadings, now: number) {
+  candidates.sort(compareQuota)
+  for (let start = 0; start < candidates.length;) {
+    let end = start + 1
+    while (end < candidates.length && compareQuota(candidates[start], candidates[end]) === 0) end++
+    if (end > start + 1) {
+      const group = candidates.slice(start, end)
+      const ranked = await Promise.all(group.map(async candidate => {
+        const { account, accountID } = candidate
+        const [tokens, lastUse] = await Promise.all([
+          readings.history.cachedMonth(account.id, accountID, now).catch(() => undefined),
+          readings.lastUse(account.id, accountID).catch(() => undefined),
+        ])
+        return { candidate, tokens, lastUse }
+      }))
+      // Skip an incomplete comparison for the whole group to keep sorting transitive.
+      const compareTokens = ranked.every(row => row.tokens !== undefined)
+      const compareUse = ranked.every(row => row.lastUse !== undefined)
+      ranked.sort((a, b) => (compareTokens ? a.tokens! - b.tokens! : 0) ||
+        (compareUse ? a.lastUse! - b.lastUse! : 0))
+      candidates.splice(start, group.length, ...ranked.map(row => row.candidate))
+    }
+    start = end
+  }
 }
 
 export async function setupAccountRotation(
   ctx: Plugin.Context,
-  readings: Pick<AccountReadings, "recordCap" | "rotation">,
+  readings: RotationReadings,
 ) {
   const requests = new WeakMap<Request, string>()
   const sockets = new Map<string, string>()
@@ -76,15 +125,19 @@ export async function setupAccountRotation(
     const result = await ctx.integration.get({ integrationID: "openai" })
     let earliest = Infinity
     type Account = Extract<typeof result.data.connections[number], { type: "credential" }>
-    const candidates: { account: Account; priority: ReturnType<typeof quotaPriority> }[] = []
+    const candidates: (Candidate & { account: Account })[] = []
     // Check independent candidates concurrently. Rank in connection order so
     // response latency never breaks ties between equally eligible accounts.
     const checks = await Promise.all(result.data.connections.map(async account => {
       if (account.type !== "credential" || account.method !== "oauth" || account.status) return
       if (account.id !== id && selected !== id && account.id !== selected) return
-      const state = await readings.rotation(account.id, now, account.id === id ? undefined :
-        async () => legacyLogin(await ctx.integration.connection.resolve(account))).catch(() => undefined)
-      return state && { account, state }
+      let accountID = ""
+      const state = await readings.rotation(account.id, now, account.id === id ? undefined : async () => {
+        const login = legacyLogin(await ctx.integration.connection.resolve(account))
+        accountID = login?.accountID ?? ""
+        return login
+      }).catch(() => undefined)
+      return state && { account, accountID, state }
     }))
     for (const check of checks) {
       if (!check) continue
@@ -99,10 +152,9 @@ export async function setupAccountRotation(
         earliest = Math.min(earliest, reset)
         continue
       }
-      if (account.id !== id && !unavailable) candidates.push({ account, priority: quotaPriority(windows) })
+      if (account.id !== id && !unavailable) candidates.push({ account, accountID: check.accountID, priority: quotaPriority(windows) })
     }
-    candidates.sort(({ priority: a }, { priority: b }) =>
-      a.tier - b.tier || a.reset - b.reset || b.remaining - a.remaining)
+    await rankCandidates(candidates, readings, now)
     for (const { account } of candidates) {
       const credential = await ctx.integration.connection.resolve(account).catch(() => undefined)
       if (credential?.type !== "oauth" || credential.methodID !== legacyMethod) continue
@@ -127,6 +179,7 @@ export async function setupAccountRotation(
     const credential = await ctx.integration.connection.resolve(active)
     if (credential?.type !== "oauth" || credential.methodID !== legacyMethod) return
     if (headers.get("authorization") !== `Bearer ${credential.access}`) return
+    await readings.recordUse(active.id, legacyLogin(credential)?.accountID ?? "").catch(() => {})
     return active.id
   }
 

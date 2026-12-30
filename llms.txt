@@ -7,6 +7,5 @@ Use the feature guide for installation, supported sign-in methods, account trans
 ## Documentation
 
 - [Install and use the toolkit](https://github.com/lubshad/opencode-codex-toolkit/blob/main/README.md): Feature inventory, npm configuration, account workflows, image tool behavior, and troubleshooting.
-- [Develop and test the plugin](https://github.com/lubshad/opencode-codex-toolkit/blob/main/docs/development/README.md): Build commands, local OpenCode testing, and a source map for every major feature.
 - [npm package](https://www.npmjs.com/package/opencode-codex-toolkit): Published versions and package README.
 - [Publish a release](https://github.com/lubshad/opencode-codex-toolkit/blob/main/RELEASING.md): Branch workflow, package verification, and npm trusted publishing.

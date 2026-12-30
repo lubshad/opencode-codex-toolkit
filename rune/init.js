@@ -78,7 +78,7 @@ function quotaRings(images) {
   return { chart, dispose }
 }
 
-function summarySection(summary, subtitle, rings, scheme) {
+function summarySection(summary, subtitles, rings, scheme) {
   const { ready, total, exhausted, stale, unknown, five, weekly, equivalent } = summary
   const counts = [`${ready} of ${total} accounts ready`]
   if (exhausted) counts.push(`${exhausted} exhausted`)
@@ -92,7 +92,7 @@ function summarySection(summary, subtitle, rings, scheme) {
     ]),
     ...(capacity ? [ui.text(capacity, { size: 13, weight: "semibold" })] : []),
     ui.text(counts.join(" · "), { size: 13, wrap: true }),
-    ...(subtitle ? [ui.text(subtitle, { ...muted, size: 12 })] : []),
+    ...subtitles.map(text => ui.text(text, { ...muted, size: 12, wrap: true })),
   ])
 }
 
@@ -171,6 +171,7 @@ module.exports = plugin.defineWindow(ctx => {
     target.quotas = quotaRefresh(options => rpc(target, "status", options), snapshot => {
       target.active = snapshot.active
       target.accounts = snapshot.accounts
+      if (!snapshot.accounts?.includes(target.retryFailed)) target.retryFailed = undefined
       target.error = snapshot.error
       if (!snapshot.error) {
         accountCache.setActive(target.serverId, snapshot.active)
@@ -313,12 +314,31 @@ module.exports = plugin.defineWindow(ctx => {
           shadow: "floating", raise: true, onPress: () => {},
         }, items)
         const now = System.Now()
-        const retryButton = () => ui.button({
-          text: "Retry", size: "small", disabled: !live || !!target.pending,
-          onPress: () => { if (current(target) && Server.IsLive() && !target.pending) return target.quotas.refreshManual() },
+        const retryButton = (id = "", label = "Codex") => ui.button({
+          text: target.retrying === id ? "Retrying…" : "Retry", size: "small",
+          disabled: !live || !!target.pending || target.retrying !== undefined,
+          onPress: async () => {
+            if (!current(target) || !Server.IsLive() || target.pending || target.retrying !== undefined) return
+            target.retrying = id
+            target.retryFailed = undefined
+            changed.Fire()
+            try {
+              Toast.Info(`Checking ${label}…`)
+              const result = await target.quotas.refreshManual()
+              if (!current(target)) return
+              const row = result.accounts?.find(account => account.id === id)
+              if (result.error) Toast.Error(`${label}: could not refresh limits. Please retry.`)
+              else if (id && !row) Toast.Error(`${label}: account no longer listed.`)
+              else if (row && row.state !== "ready") {
+                target.retryFailed = row
+                Toast.Error(`${label}: ${row.description || "Could not refresh limits."}`)
+              } else Toast.Success(`${label}: limits refreshed.`)
+            } finally {
+              target.retrying = undefined
+              if (current(target)) changed.Fire()
+            }
+          },
         })
-        const subtitle = resetSubtitle(target.accounts, now, (reset, includeDate) =>
-          I18n.Date(reset, includeDate ? "dateTime" : "time"))
         const children = [
           ui.row({ w: "full", justify: "between", align: "center", gap: 6, raise: usageMenuOpen }, [
             ui.text(title, { size: 14, weight: "semibold" }),
@@ -341,7 +361,11 @@ module.exports = plugin.defineWindow(ctx => {
           ]),
         ]
         const totals = quotaSummary(target.accounts)
-        if (totals) children.push(summarySection(totals, subtitle, rings, scheme))
+        if (totals) {
+          const format = (reset, includeDate) => I18n.Date(reset, includeDate ? "dateTime" : "time")
+          const subtitles = [300, 10080].map(minutes => resetSubtitle(target.accounts, now, format, minutes)).filter(Boolean)
+          children.push(summarySection(totals, subtitles, rings, scheme))
+        }
         if (!live) {
           children.push(ui.text(target.accounts
             ? "Server disconnected. Showing last checked values."
@@ -361,7 +385,9 @@ module.exports = plugin.defineWindow(ctx => {
           const expanded = target.openMenu === account.id
           const menuKey = `codex-toolkit-account-menu-${account.id}`
           const observed = account.observed ?? account.windows[0]?.observed
-          const summary = account.summary ?? account.description
+          const summary = target.retryFailed === account
+            ? `Retry failed. ${account.description}`
+            : account.summary ?? account.description
           const { short, weekly, name } = quotaWindows(account)
           const details = [
             ui.divider(),
@@ -400,7 +426,7 @@ module.exports = plugin.defineWindow(ctx => {
             if (account.creditExpiry != null) details.push(ui.text(`Next credit expires: ${I18n.Date(account.creditExpiry, "dateTime")}`, muted))
           } else {
             details.push(ui.row({ gap: 6, wrap: true }, [
-              ...(account.state === "unavailable" ? [retryButton()] : []),
+              ...(account.state === "unavailable" ? [retryButton(account.id, account.label)] : []),
               ui.button({ text: "Reconnect", size: "small", disabled: actionsDisabled, onPress: () => connect(target, account) }),
               ...(account.replacementID ? [ui.button({ text: "Verify and replace old sign-in", size: "small", disabled: actionsDisabled,
                 onPress: () => replace(target, account) })] : []),

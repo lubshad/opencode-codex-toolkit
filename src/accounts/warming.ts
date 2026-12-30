@@ -133,9 +133,24 @@ export async function setupAccountWarming(
         capCount++
         return record(id, "blocked", state.reason ?? (state.cooldown ? "cooldown" : "quota-exhausted"))
       }
-      if (candidates?.get(id) === "check") return
+      const action = candidates?.get(id)
+      if (action === "check") return
       if (id === activeID) return record(id, "active", "primary-request")
       if (!login) return record(id, "skipped", resolved ? "unsupported-login" : "credential-unavailable")
+      if (action === "verify" || action === "final-check") {
+        const usage = await readings.read(id, login, false, "manual").catch(() => undefined)
+        const window = usage?.windows.find(w => w.minutes === 300)
+        if (!usage || !window?.reset || !usage.included) return record(id, "unconfirmed", "quota-unavailable")
+        // A full, unused window can report exactly observation time + five hours.
+        if (window.reset > usage.observed && window.reset < usage.observed + fiveHoursMs - 60_000) {
+          return record(id, "warmed", "countdown-confirmed")
+        }
+        if (action === "final-check" || window.remaining !== 100 ||
+            Math.abs(window.reset - usage.observed - fiveHoursMs) > 60_000) {
+          return record(id, "unconfirmed", "reset-unverified")
+        }
+      }
+      const retry = action === "retry" || action === "verify"
       if (shutdown.signal.aborted) return
       models ??= modelCandidates(triggerModelID, isCodex)
       for (const model of await models) {
@@ -150,13 +165,13 @@ export async function setupAccountWarming(
               return record(id, "capped", "provider-limit")
             }
             if (error.status === 400) continue
-            return record(id, "failed", `http-${error.status}`)
+            if (error.status >= 400 && error.status < 500) return record(id, "failed", `http-${error.status}`)
           }
-          return record(id, "failed", "request-failed")
+          return record(id, "failed", retry ? "retry-failed" : "request-failed")
         }
         if (shutdown.signal.aborted) return
         warmedCount++
-        await record(id, "warmed")
+        await record(id, "pending", retry ? "retry-completed" : "reply-completed")
         readings.invalidate(id)
         // A recovered account must not extend the original cycle. Its next
         // normal dashboard refresh will pick up the new window.

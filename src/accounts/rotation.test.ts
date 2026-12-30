@@ -31,7 +31,8 @@ async function setup(quota?: Record<string, ResetWindow[]>, methods: Record<stri
       connection: {
         active: () => active,
         resolve: async (account: { id: string }) =>
-          ({ type: "oauth", methodID: methods[account.id] ?? "chatgpt-browser", access: account.id }),
+          ({ type: "oauth", methodID: methods[account.id] ?? "chatgpt-browser", access: account.id,
+            metadata: { accountID: `ws-${account.id}` } }),
       },
     },
     credential: {
@@ -41,7 +42,11 @@ async function setup(quota?: Record<string, ResetWindow[]>, methods: Record<stri
     },
   } as unknown as Plugin.Context, {
     recordCap: reads.recordCap,
+    history: reads.history,
+    recordUse: reads.recordUse,
+    lastUse: reads.lastUse,
     async rotation(id, now, resolve) {
+      if (quota?.[id]) await resolve?.()
       const reading = await reads.rotation(id, now, storage.has(`quota/${id}`) ? resolve : undefined)
       return reading.cooldown || reading.windows.length ? reading : { windows: quota?.[id] ?? [] }
     },
@@ -94,7 +99,7 @@ for (const transport of ["HTTP", "WebSocket"]) {
       await hooks["experimental.ws.receive"](event)
       assert.equal(JSON.parse(event.frame).status, 503)
     }
-    assert.deepEqual([...storage.keys()], ["quota/first"])
+    assert.deepEqual([...storage.keys()], ["last-use/first", "quota/first"])
     assert.equal(storage.get("quota/first").known, true)
     assert.equal((await request()).request.headers.get("authorization"), "Bearer third")
   })
@@ -108,7 +113,7 @@ test("a late cap leaves an incompatible newer selection alone", async () => {
   const event = { ...original, response }
   await hooks["http.response"](event)
   assert.equal(event.response, response)
-  assert.deepEqual([...storage.keys()], ["quota/first"])
+  assert.deepEqual([...storage.keys()], ["last-use/first", "quota/first"])
   assert.equal((await request()).request.url, "https://api.openai.com/v1/responses")
 })
 
@@ -149,7 +154,7 @@ test("rotates on an early legacy WebSocket cap but ignores errors after tool wor
   await hooks["experimental.ws.handshake"](handshake)
   await receive({ type: "response.output_item.added", item: { type: "function_call" } })
   assert.deepEqual(await receive(cap), cap)
-  assert.equal(storage.size, 0)
+  assert.deepEqual([...storage.keys()], ["last-use/first"])
   await hooks["experimental.ws.handshake"](handshake)
   await receive({ type: "response.created" })
   assert.equal((await receive(cap)).status, 503)
@@ -219,8 +224,23 @@ const window = (remaining: number, hours: number | null): ResetWindow => ({
   observed: Date.now(), source: "Codex CLI",
 })
 
+const timedWindow = (remaining: number, hour: number, minute: number, second: number): ResetWindow => ({
+  ...window(remaining, null), reset: new Date(2030, 0, 10, hour, minute, second).getTime(),
+})
+const weekly = (remaining: number, hour: number, minute: number, second: number): ResetWindow => ({
+  ...timedWindow(remaining, hour, minute, second), minutes: 10080,
+})
+
 for (const { name, second, third, expected } of [
-  { name: "the earliest reset of the limiting window", second: [window(99, 1), window(70, 72)], third: [window(70, 2)], expected: "third" },
+  { name: "weekly headroom within the same local hour", second: [window(100, 2), weekly(49, 8, 0, 6)], third: [window(100, 2), weekly(84, 8, 59, 59)], expected: "third" },
+  { name: "connection order for equal weekly headroom within an hour", second: [weekly(84, 8, 0, 10)], third: [weekly(84, 8, 0, 9)], expected: "second" },
+  { name: "the earlier weekly hour across a minute boundary", second: [weekly(84, 9, 0, 0)], third: [weekly(49, 8, 59, 59)], expected: "third" },
+  { name: "higher five-hour headroom within the same minute", second: [timedWindow(49, 8, 0, 1)], third: [timedWindow(84, 8, 0, 59)], expected: "third" },
+  { name: "the earlier five-hour reset minute", second: [timedWindow(84, 8, 1, 0)], third: [timedWindow(49, 8, 0, 59)], expected: "third" },
+  { name: "earliest reset even when weekly quota is lower", second: [timedWindow(99, 7, 0, 0), weekly(70, 12, 0, 0)], third: [timedWindow(70, 8, 0, 0)], expected: "second" },
+  { name: "weekly reset first when it comes before the five-hour reset", second: [timedWindow(50, 9, 0, 0)], third: [timedWindow(40, 10, 0, 0), weekly(90, 8, 0, 0)], expected: "third" },
+  { name: "the other reset before its percentage", second: [timedWindow(50, 7, 0, 0), weekly(90, 10, 0, 0)], third: [timedWindow(50, 7, 0, 0), weekly(60, 9, 0, 0)], expected: "third" },
+  { name: "healthy headroom across both windows", second: [timedWindow(100, 7, 0, 0), weekly(9, 10, 0, 0)], third: [timedWindow(10, 8, 0, 0)], expected: "third" },
   { name: "healthy headroom over an imminent reset", second: [window(1, 1)], third: [window(90, 72)], expected: "third" },
   { name: "more headroom when reset times are unknown", second: [window(70, null)], third: [window(90, null)], expected: "third" },
   { name: "an unlinked fallback over an exhausted account", second: [window(0, 1)], third: [], expected: "third" },
@@ -234,13 +254,56 @@ for (const { name, second, third, expected } of [
   })
 }
 
+for (const scenario of ["lower", "missing", "stale", "mismatched", "equal", "previous month only"]) {
+  test(`breaks quota ties with cached monthly usage: ${scenario}`, async () => {
+    const windows = [timedWindow(100, 7, 0, 0), weekly(84, 8, 0, 0)]
+    const { fail, request, storage } = await setup({ second: windows, third: windows })
+    const today = new Date().toLocaleDateString("sv-SE")
+    storage.set("last-use/third", { accountID: "ws-third", at: Date.now() })
+    storage.set("history/second", { accountID: "ws-second", updated: today, days: { [today]: 50 } })
+    if (scenario !== "missing") storage.set("history/third", {
+      accountID: scenario === "mismatched" ? "other" : "ws-third",
+      updated: scenario === "stale" ? "2000-01-01" : today,
+      days: { "2000-01-01": 100, ...(scenario === "previous month only" ? {} : { [today]: scenario === "equal" ? 50 : 10 }) },
+    })
+    const cap = new Response(JSON.stringify({ error: { code: "usage_limit_reached" } }), { status: 429 })
+    assert.equal((await fail(cap)).status, 503)
+    assert.equal((await request()).request.headers.get("authorization"), scenario === "lower" ? "Bearer third" : "Bearer second")
+  })
+}
+
+for (const scenario of ["equal totals", "missing history", "never used", "different workspace"]) {
+  test(`least recently used wins with ${scenario}`, async ({ mock }) => {
+    const { fail, request, select, storage } = await setup({ second: [], third: [] })
+    let now = Date.now()
+    mock.method(Date, "now", () => now)
+    const today = new Date(now).toLocaleDateString("sv-SE")
+    if (scenario === "equal totals") {
+      for (const id of ["second", "third"]) {
+        storage.set(`history/${id}`, { accountID: `ws-${id}`, updated: today, days: { [today]: 50 } })
+      }
+    }
+    if (scenario !== "never used") {
+      select("third")
+      await request()
+    }
+    now += 1000
+    select("second")
+    await request()
+    if (scenario === "different workspace") storage.set("last-use/third", { accountID: "other", at: now + 1000 })
+    select("first")
+    await fail(Response.json({ error: { code: "usage_limit_reached" } }, { status: 429 }))
+    assert.equal((await request()).request.headers.get("authorization"), "Bearer third")
+  })
+}
+
 test("does not rotate on a generic HTTP 429", async () => {
   const { fail, request, storage } = await setup()
   const body = JSON.stringify({ error: { code: "rate_limit_exceeded" } })
   const result = await fail(new Response(body, { status: 429 }))
   assert.equal(result.status, 429)
   assert.equal(result.responseBody, body)
-  assert.equal(storage.size, 0)
+  assert.deepEqual([...storage.keys()], ["last-use/first"])
   assert.equal((await request()).request.headers.get("authorization"), "Bearer first")
 })
 
@@ -275,7 +338,7 @@ test("delivers the first output without waiting for completion or replaying a la
   source.enqueue(new TextEncoder().encode(cap))
   source.close()
   assert.equal(new TextDecoder().decode((await reader.read()).value), cap)
-  assert.equal(storage.size, 0)
+  assert.deepEqual([...storage.keys()], ["last-use/first"])
 })
 
 test("rotation respects a provider denial and selects an early recovery on the next due check", async ({ mock }) => {
