@@ -69,7 +69,7 @@ A manual copy takes priority over the package. Move `<desktop data>/plugins/open
 | [Account management](#manage-saved-accounts) | An account’s **⋯** menu or TUI details | Renames a saved sign-in or removes it from the connected server after confirmation. |
 | [Manual quota reset](#redeem-a-reset-credit) | **Use a reset credit** | Redeems one available reset credit for the selected account after confirmation. |
 | [Account export and import](#move-a-saved-sign-in) | **Export account** in account actions, or **⋯ → Export all** / **Import accounts** in Codex Usage | Transfers saved ChatGPT sign-ins as native OpenCode JSON. |
-| [Automatic account rotation](#when-an-account-hits-a-cap) | OpenCode server | Retries supported Codex chat requests with another eligible account if a recognized subscription cap is returned before output begins. |
+| [Automatic account rotation](#when-an-account-hits-a-cap) | OpenCode server | Retries supported Codex chat requests with another eligible account after a 401 or recognized subscription cap before output begins. |
 | [Synchronized 5-hour warming](#synchronized-5-hour-warming) | OpenCode server | Sends a minimal background request for each ready Codex browser sign-in on the first primary OpenAI message of each 5-hour cycle so all accounts reset together. |
 | [Image generation and editing](#generate-or-edit-an-image) | `generate_image` session tool | Generates or edits one image and returns the saved PNG path directly. |
 
@@ -149,7 +149,9 @@ Account transfer requires an HTTPS or loopback connection to the OpenCode server
 
 ## When an account hits a cap
 
-On the Codex Responses endpoint, the plugin checks HTTP errors, the start of streamed responses, and early WebSocket frames for recognized subscription usage caps. It activates another eligible browser sign-in and lets OpenCode rebuild the request with the new workspace headers. It does not replay once output or tool work begins. A generic HTTP 429 without a recognized Codex cap does not trigger a switch.
+On the Codex Responses endpoint, the plugin checks HTTP errors, the start of streamed responses, and early WebSocket frames for 401 authentication failures and recognized subscription usage caps. It activates another eligible browser sign-in and lets OpenCode rebuild the request with the new workspace headers. It does not replay once output or tool work begins. A generic HTTP 429 without a recognized Codex cap does not trigger a switch.
+
+After a 401, the plugin skips the rejected sign-in without recording a quota cooldown. A refreshed token or reconnected account is eligible again. If no eligible account remains, reconnect in **Codex Usage**.
 
 Rotation skips accounts with a known exhausted window and cools down a capped account until the reported reset (or five minutes if no reset was supplied). It prefers accounts with at least 10% remaining in every window whose percentage is known. Accounts with no known percentages rank ahead of those with known low headroom. If there is no eligible account, the error includes the earliest reported reset when one is known.
 

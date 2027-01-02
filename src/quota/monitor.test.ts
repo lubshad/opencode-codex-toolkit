@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import type { Plugin } from "@opencode/plugin"
 import type { SessionHooks } from "@opencode/plugin/promise/session"
-import { accountReadings } from "../accounts/readings"
+import { accountReadings, tokenFingerprint } from "../accounts/readings"
 import { setupQuotaMonitor } from "./monitor"
 import { setupQuotaStatus } from "./status"
 import type { QuotaStatus } from "./rpc"
@@ -91,6 +91,15 @@ test("primary activity, both clients and rotation share healthy backup readings 
   offline = false
   assert.equal((await status({ manual: true })).accounts[1].state, "ready")
   assert.equal(calls.filter(id => id === "backup").length, 5)
+  readings.rejectLogin("backup", tokenFingerprint("fixture"))
+  const rejected = await status({ cached: true })
+  assert.equal(rejected.accounts[1].state, "reconnect")
+  assert.equal(rejected.accounts[0].state, "ready")
+  assert.equal((await readings.rotation("backup", now, login)).unavailable, true)
+  assert.equal(calls.filter(id => id === "backup").length, 5)
+  const refreshed = async () => ({ accountID: "backup", access: "new" })
+  assert.equal((await readings.rotation("backup", now, refreshed)).unavailable, false)
+  assert.equal(calls.filter(id => id === "backup").length, 6)
   stop()
   dispose()
   const count = calls.length

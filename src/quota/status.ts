@@ -77,6 +77,10 @@ export async function setupQuotaStatus(ctx: Plugin.Context, readings = accountRe
         const identity = await remembered(account.id, emailHint, workspaceHint) || (emailHint ? JSON.stringify([emailHint, ""]) : "")
         return { ...row, identity, description: "Reconnect with Codex browser (legacy)." }
       }
+      if (readings.rejectedLogin(account.id, login.access)) {
+        return { ...row, identity: await remembered(account.id, emailHint, workspaceHint),
+          description: "ChatGPT rejected this sign-in. Reconnect to use this account." }
+      }
       try {
         const { identity, accountID, email, plan, windows, resetCredits, observed, creditExpiry } =
           await readings.read(account.id, login, includeCreditExpiry && mode !== "cached",

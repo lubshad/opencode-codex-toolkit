@@ -1,4 +1,5 @@
 import type { Plugin } from "@opencode/plugin"
+import { createHash } from "node:crypto"
 import { tokenHistoryCache } from "../usage/history"
 import { inactiveInterval as recheckMs, quotaReadings, type ReadPolicy } from "../quota/readings"
 import { creditExpiryCache } from "../quota/credit-expiry-cache"
@@ -8,8 +9,16 @@ type Cooldown = { until: number; known: boolean; nextCheck?: number; cappedAt?: 
 type WarmResult = "active" | "warmed" | "pending" | "unconfirmed" | "blocked" | "failed" | "capped" | "skipped"
 type WarmRecord = { at?: number; result?: WarmResult; reason?: string; lastWarmedAt?: number; recoveredAt?: number }
 
+export function tokenFingerprint(access: string) {
+  return createHash("sha256").update(access).digest("hex")
+}
+
 export function accountReadings(storage: Plugin.Context["storage"], clock = () => Date.now()) {
   const usage = quotaReadings(clock)
+  const rejected = new Map<string, string>()
+  function rejectedLogin(id: string, access: string) {
+    return rejected.has(id) && rejected.get(id) === tokenFingerprint(access)
+  }
   const history = tokenHistoryCache(storage)
   const expiry = creditExpiryCache(storage)
   const workspaceNames = new Map<string, {
@@ -114,6 +123,11 @@ export function accountReadings(storage: Plugin.Context["storage"], clock = () =
 
   return {
     history, recoveryCandidates, recordWarm,
+    rejectedLogin,
+    rejectLogin(id: string, fingerprint: string) {
+      rejected.set(id, fingerprint)
+      usage.invalidate(id)
+    },
     recordUse(id: string, accountID: string) {
       const at = clock()
       return run(id, () => storage.set(`last-use/${id}`, { accountID, at }))
@@ -173,7 +187,7 @@ export function accountReadings(storage: Plugin.Context["storage"], clock = () =
         if (!resolve || purpose === "warming") return { windows: await usage.rotationWindows(id, now) }
         try {
           const login = await resolve()
-          if (!login) return { windows: [], unavailable: true }
+          if (!login || rejectedLogin(id, login.access)) return { windows: [], unavailable: true }
           const reading = await usage.read(id, login, "inactive")
           const blocked = await reconcile(id, reading, cooldown)
           return { windows: reading.windows, cooldown: blocked, unavailable: !reading.included }
@@ -187,7 +201,7 @@ export function accountReadings(storage: Plugin.Context["storage"], clock = () =
       await storage.set(`quota/${id}`, deferred)
       try {
         const login = await resolve()
-        if (!login) return { cooldown: deferred, windows: [], reason: "credential-unavailable" }
+        if (!login || rejectedLogin(id, login.access)) return { cooldown: deferred, windows: [], reason: "credential-unavailable" }
         const reading = await usage.read(id, login)
         const remaining = await reconcile(id, reading, deferred)
         if (!remaining && reading.included) return { windows: reading.windows }
@@ -213,6 +227,7 @@ export function accountReadings(storage: Plugin.Context["storage"], clock = () =
       } finally { redeeming.delete(id) }
     },
     remove: (id: string) => run(id, async () => {
+      rejected.delete(id)
       usage.invalidate(id)
       workspaceNames.delete(id)
       await storage.remove(`warm/${id}`)
