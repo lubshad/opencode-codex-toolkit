@@ -1,20 +1,25 @@
 import type { Plugin } from "@opencode/plugin"
 import type { ResetWindow } from "../quota/rpc"
-import type { AccountReadings } from "./readings"
+import { tokenFingerprint, type AccountReadings } from "./readings"
 import { legacyLogin, legacyMethod, parseJson, usageCap } from "../auth/legacy-codex.ts"
 
 const provider = { providerID: "openai" }
 const startupFrames = new Set(["response.created", "response.in_progress", "response.metadata"])
 
-function startupFrame(data: string): "startup" | ReturnType<typeof usageCap> {
+type Source = { id: string; fingerprint: string; verified: boolean }
+type Failure = "unauthorized" | NonNullable<ReturnType<typeof usageCap>>
+
+function startupFrame(data: string): "startup" | Failure | undefined {
   const payload = parseJson(data)
   if (startupFrames.has(payload?.type)) return "startup"
-  if (payload?.type === "error" || payload?.type === "response.failed") return usageCap(payload)
+  if (payload?.type === "error" || payload?.type === "response.failed")
+    return payload.status === 401 ? "unauthorized" : usageCap(payload)
 }
 
 // Inspect only the startup frames. After any output or tool work, replaying a
 // request could duplicate it. The untouched branch streams through normally.
-async function earlyCap(response: Response) {
+async function earlyFailure(response: Response): Promise<Failure | undefined> {
+  if (response.status === 401) return "unauthorized"
   if (response.status >= 400) return usageCap(parseJson(await response.clone().text()))
   const contentType = response.headers.get("content-type")
   if (!response.body || (contentType && !contentType.startsWith("text/event-stream"))) return
@@ -77,7 +82,7 @@ function compareQuota({ priority: a }: Candidate, { priority: b }: Candidate) {
   return a.tier - b.tier || compareWindow(a.first, b.first) || compareWindow(a.second, b.second)
 }
 
-type RotationReadings = Pick<AccountReadings, "recordCap" | "rotation" | "history" | "recordUse" | "lastUse">
+type RotationReadings = Pick<AccountReadings, "recordCap" | "rotation" | "history" | "recordUse" | "lastUse" | "rejectLogin" | "rejectedLogin">
 
 async function rankCandidates(candidates: Candidate[], readings: RotationReadings, now: number) {
   candidates.sort(compareQuota)
@@ -109,13 +114,14 @@ export async function setupAccountRotation(
   ctx: Plugin.Context,
   readings: RotationReadings,
 ) {
-  const requests = new WeakMap<Request, string>()
-  const sockets = new Map<string, string>()
+  const requests = new WeakMap<Request, Source>()
+  const sockets = new Map<string, Source>()
   const switched = `Retry with the newly selected ChatGPT account (${crypto.randomUUID()}).`
 
-  async function rotate(id: string, reset: number | undefined) {
+  async function rotate({ id, fingerprint }: Source, failure: Failure) {
     const now = Date.now()
-    await readings.recordCap(id, now, reset)
+    if (failure === "unauthorized") readings.rejectLogin(id, fingerprint)
+    else await readings.recordCap(id, now, failure.reset)
     const activeID = async () => {
       const active = await ctx.integration.connection.active("openai")
       if (active?.type === "credential" && active.method === "oauth") return active.id
@@ -157,7 +163,8 @@ export async function setupAccountRotation(
     await rankCandidates(candidates, readings, now)
     for (const { account } of candidates) {
       const credential = await ctx.integration.connection.resolve(account).catch(() => undefined)
-      if (credential?.type !== "oauth" || credential.methodID !== legacyMethod) continue
+      const login = legacyLogin(credential)
+      if (!login || readings.rejectedLogin(account.id, login.access)) continue
       const active = await activeID()
       // Another request may have rotated while this one was in flight. Use
       // the eligible account already selected without changing it again.
@@ -176,26 +183,34 @@ export async function setupAccountRotation(
     if (url.origin !== `${scheme}//chatgpt.com` || url.pathname !== "/backend-api/codex/responses") return
     const active = await ctx.integration.connection.active("openai")
     if (active?.type !== "credential" || active.method !== "oauth") return
-    const credential = await ctx.integration.connection.resolve(active)
+    const bearer = headers.get("authorization")?.match(/^Bearer (\S+)$/)?.[1]
+    if (!bearer) return
+    const source = { id: active.id, fingerprint: tokenFingerprint(bearer) }
+    const credential = await ctx.integration.connection.resolve(active).catch(() => undefined)
+    // An expired browser sign-in can already be unreadable by the request hook.
+    // Only a 401 on this workspace request may trigger recovery in that case.
+    if (!credential && headers.get("chatgpt-account-id")) return { ...source, verified: false }
     if (credential?.type !== "oauth" || credential.methodID !== legacyMethod) return
     if (headers.get("authorization") !== `Bearer ${credential.access}`) return
     await readings.recordUse(active.id, legacyLogin(credential)?.accountID ?? "").catch(() => {})
-    return active.id
+    return { ...source, verified: true }
   }
 
   await ctx.session.hook("http.request", async ({ request }) => {
-    const id = await requestAccount(request.url, request.headers, false)
-    if (id) requests.set(request, id)
+    const source = await requestAccount(request.url, request.headers, false)
+    if (source) requests.set(request, source)
   }, provider)
 
-  async function recover(id: string, reset: number | undefined) {
-    const pending = switching.then(() => rotate(id, reset))
+  async function recover(source: Source, failure: Failure) {
+    if (!source.verified && failure !== "unauthorized") return
+    const pending = switching.then(() => rotate(source, failure))
     switching = pending.then(() => {}, () => {})
     const next = await pending
     if (!next) return
     return next.switched
       ? { status: 503, code: "server_error", message: switched }
-      : { status: 400, code: "invalid_request_error", message: exhausted(next.earliest) }
+      : { status: 400, code: "invalid_request_error", message: failure === "unauthorized"
+        ? "No available ChatGPT account. Reconnect a sign-in in Codex Usage." : exhausted(next.earliest) }
   }
 
   function exhausted(earliest: number) {
@@ -210,18 +225,18 @@ export async function setupAccountRotation(
 
   await ctx.session.hook("experimental.ws.handshake", async event => {
     sockets.delete(event.sessionID)
-    const id = await requestAccount(event.url, new Headers(event.headers), true)
-    if (id) sockets.set(event.sessionID, id)
+    const source = await requestAccount(event.url, new Headers(event.headers), true)
+    if (source) sockets.set(event.sessionID, source)
   }, provider)
 
   await ctx.session.hook("experimental.ws.receive", async event => {
-    const id = sockets.get(event.sessionID)
-    if (!id) return
-    const cap = startupFrame(event.frame)
-    if (cap === "startup") return
+    const source = sockets.get(event.sessionID)
+    if (!source) return
+    const failure = startupFrame(event.frame)
+    if (failure === "startup") return
     sockets.delete(event.sessionID)
-    if (!cap) return
-    const next = await recover(id, cap.reset)
+    if (!failure) return
+    const next = await recover(source, failure)
     if (!next) return
     event.frame = JSON.stringify({ type: "error", status: next.status, error: {
       type: next.code, code: next.code, message: next.message,
@@ -234,15 +249,17 @@ export async function setupAccountRotation(
 
   await ctx.session.hook("http.response", async event => {
     const { request } = event
-    const id = requests.get(request)
-    if (!id) return
+    const source = requests.get(request)
+    if (!source) return
     const response = event.response
-    const cap = await earlyCap(response)
-    if (!cap || request.signal.aborted) return
-    const retryAfter = response.headers.get("retry-after") ?? ""
-    const until = /^\d+$/.test(retryAfter) ? Date.now() + Number(retryAfter) * 1000 : Date.parse(retryAfter)
-    const reset = cap.reset ?? (until > Date.now() && until <= 8.64e15 ? until : undefined)
-    const next = await recover(id, reset)
+    const failure = await earlyFailure(response)
+    if (!failure || request.signal.aborted) return
+    if (failure !== "unauthorized" && !failure.reset) {
+      const retryAfter = response.headers.get("retry-after") ?? ""
+      const until = /^\d+$/.test(retryAfter) ? Date.now() + Number(retryAfter) * 1000 : Date.parse(retryAfter)
+      if (until > Date.now() && until <= 8.64e15) failure.reset = until
+    }
+    const next = await recover(source, failure)
     if (!next) return
     void response.body?.cancel().catch(() => {})
     event.response = Response.json({ error: { message: next.message, type: next.code } }, { status: next.status })

@@ -31,6 +31,7 @@ async function setup(quota?: Record<string, ResetWindow[]>, methods: Record<stri
       connection: {
         active: () => active,
         resolve: async (account: { id: string }) =>
+          methods[account.id] === "unreadable" ? Promise.reject(Error("unreadable")) :
           ({ type: "oauth", methodID: methods[account.id] ?? "chatgpt-browser", access: account.id,
             metadata: { accountID: `ws-${account.id}` } }),
       },
@@ -41,10 +42,7 @@ async function setup(quota?: Record<string, ResetWindow[]>, methods: Record<stri
       },
     },
   } as unknown as Plugin.Context, {
-    recordCap: reads.recordCap,
-    history: reads.history,
-    recordUse: reads.recordUse,
-    lastUse: reads.lastUse,
+    ...reads,
     async rotation(id, now, resolve) {
       if (quota?.[id]) await resolve?.()
       const reading = await reads.rotation(id, now, storage.has(`quota/${id}`) ? resolve : undefined)
@@ -141,7 +139,12 @@ test("does not switch to an unmigrated account", async () => {
   assert.equal((await fail(Response.json({ error: { code: "usage_limit_reached" } }, { status: 429 }))).status, 400)
 })
 
-test("rotates on an early legacy WebSocket cap but ignores errors after tool work", async () => {
+test("rotates on early WebSocket caps and 401s but ignores errors after tool work", async () => {
+  await check({ type: "error", error: { code: "usage_limit_reached" } })
+  await check({ type: "error", status: 401 })
+})
+
+async function check(cap: object) {
   const { hooks, request, storage } = await setup()
   const { request: original, ...scope } = await request()
   const handshake = { ...scope, url: original.url.replace("https:", "wss:"), headers: Object.fromEntries(original.headers) }
@@ -150,7 +153,6 @@ test("rotates on an early legacy WebSocket cap but ignores errors after tool wor
     await hooks["experimental.ws.receive"](event)
     return JSON.parse(event.frame)
   }
-  const cap = { type: "error", error: { code: "usage_limit_reached" } }
   await hooks["experimental.ws.handshake"](handshake)
   await receive({ type: "response.output_item.added", item: { type: "function_call" } })
   assert.deepEqual(await receive(cap), cap)
@@ -159,7 +161,7 @@ test("rotates on an early legacy WebSocket cap but ignores errors after tool wor
   await receive({ type: "response.created" })
   assert.equal((await receive(cap)).status, 503)
   assert.equal((await request()).request.headers.get("authorization"), "Bearer second")
-})
+}
 
 test("both in-flight WebSocket requests retry when one rotates the capped account", async () => {
   const { hooks, request } = await setup()
@@ -296,6 +298,47 @@ for (const scenario of ["equal totals", "missing history", "never used", "differ
     assert.equal((await request()).request.headers.get("authorization"), "Bearer third")
   })
 }
+
+for (const first of ["chatgpt-browser", "unreadable"]) {
+  test(`a plain 401 switches from ${first} without recording a cap or looping`, async () => {
+    const { fail, request, storage, hooks } = await setup(undefined, { first })
+    const denied = () => new Response(null, { status: 401 })
+    const result = await fail(denied())
+    assert.equal(result.status, 503)
+    const next = await request()
+    assert.equal(next.request.headers.get("authorization"), "Bearer second")
+    const retry: SessionHooks["retry"] = { ...next, attempt: 1,
+      error: { type: "api", message: JSON.parse(result.responseBody).error.message }, decision: { retry: false } }
+    await hooks.retry(retry)
+    assert.deepEqual(retry.decision, { retry: true, delay: 0 })
+    const end = await fail(denied())
+    assert.equal(end.status, 400)
+    assert.match(end.responseBody, /reconnect/i)
+    assert.ok([...storage.keys()].every(key => !key.startsWith("quota/")))
+  })
+}
+
+test("rotates on a streamed startup 401", async () => {
+  const { fail } = await setup()
+  assert.equal((await fail(new Response('data: {"type":"error","status":401}\n\n',
+    { headers: { "content-type": "text/event-stream" } }))).status, 503)
+})
+
+test("does not rotate a mismatched bearer or aborted request on 401", async () => {
+  const { request, hooks } = await setup()
+  for (const aborted of [false, true]) {
+    const original = await request()
+    const controller = new AbortController()
+    const req = new Request(original.request, { signal: controller.signal })
+    if (!aborted) req.headers.set("authorization", "Bearer other")
+    const event = { ...original, request: req, response: new Response(null, { status: 401 }) }
+    await hooks["http.request"](event)
+    if (aborted) controller.abort()
+    await hooks["http.response"](event)
+    assert.equal(event.response.status, 401)
+    assert.equal((await request()).request.headers.get("authorization"), "Bearer first")
+  }
+})
 
 test("does not rotate on a generic HTTP 429", async () => {
   const { fail, request, storage } = await setup()
